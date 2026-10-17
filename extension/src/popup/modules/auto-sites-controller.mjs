@@ -2,7 +2,7 @@
 // Provides domain logic for managing per-site translation rules, host permission checks,
 // status dot indicators, and draft origin row lifecycle.
 
-import { normalizeOrigin } from '../../consent.mjs';
+import { normalizeOrigin, normalizeOrigin as extractOrigin } from '../../consent.mjs';
 
 export function showAutoSiteError(autoSiteError, msg) {
   if (!autoSiteError) return;
@@ -21,13 +21,14 @@ export function hideAutoSiteError(autoSiteError) {
 // auto list alone is NOT enough — the auto-start gate also requires site
 // consent + host permission, otherwise auto-translate silently does nothing.
 export async function enableSiteForOrigin(origin, sendMsg) {
+  const siteOrigin = extractOrigin(origin) || origin;
   let granted = false;
   try {
     if (chrome.permissions && typeof chrome.permissions.contains === 'function') {
-      granted = await chrome.permissions.contains({ origins: [origin + '/*'] });
+      granted = await chrome.permissions.contains({ origins: [siteOrigin + '/*'] });
     }
     if (!granted && chrome.permissions && typeof chrome.permissions.request === 'function') {
-      granted = await chrome.permissions.request({ origins: [origin + '/*'] });
+      granted = await chrome.permissions.request({ origins: [siteOrigin + '/*'] });
     } else if (!chrome.permissions) {
       granted = true;
     }
@@ -35,7 +36,7 @@ export async function enableSiteForOrigin(origin, sendMsg) {
     granted = false;
   }
   if (!granted) return { ok: false, reason: 'permission' };
-  const resp = await sendMsg({ action: 'SET_SITE_ENABLED', origin, enabled: true });
+  const resp = await sendMsg({ action: 'SET_SITE_ENABLED', origin: siteOrigin, enabled: true });
   if (chrome.runtime.lastError || !resp || resp.error) {
     return { ok: false, reason: 'save', error: (resp && resp.error) || chrome.runtime.lastError };
   }
@@ -93,7 +94,9 @@ export async function commitAutoSite({
   showAutoSiteErrorFn,
   getSettingsNotLoadedMsg,
   currentUiLocale,
-  t
+  t,
+  quiesceAutosave,
+  markDirty
 }) {
   if (!settingsLoaded) {
     showAutoSiteErrorFn(getSettingsNotLoadedMsg());
@@ -107,33 +110,47 @@ export async function commitAutoSite({
     showAutoSiteErrorFn(t(currentUiLocale, 'err_site_max_reached'));
     return false;
   }
-  const newEntry = { origin: norm, mode: 'inherit', autoStart: true, sourceLanguage: null, targetLanguage: null };
-  const updatedList = [...autoTranslateSites, newEntry];
-  const saveResp = await sendMsg({ action: 'SAVE_SETTINGS', settings: { autoTranslateSites: updatedList } });
-  if (chrome.runtime.lastError || !saveResp || saveResp.error) {
-    const err = (saveResp && saveResp.error) || chrome.runtime.lastError || {};
-    showAutoSiteErrorFn(t(currentUiLocale, 'err_add_site_failed', { error: (err && err.message) || t(currentUiLocale, 'err_cannot_save') }));
-    return false;
+  const hadPendingAutosave = typeof quiesceAutosave === 'function' ? Boolean(await quiesceAutosave()) : false;
+  try {
+    const prevList = [...autoTranslateSites];
+    const newEntry = { origin: norm, mode: 'inherit', autoStart: true, sourceLanguage: null, targetLanguage: null };
+    const updatedList = [...autoTranslateSites, newEntry];
+    autoTranslateSites.length = 0;
+    autoTranslateSites.push(...updatedList);
+    if (savedSettings) {
+      savedSettings.autoTranslateSites = JSON.parse(JSON.stringify(updatedList));
+    }
+    const saveResp = await sendMsg({ action: 'SAVE_SETTINGS', settings: { autoTranslateSites: updatedList } });
+    if (chrome.runtime.lastError || !saveResp || saveResp.error) {
+      autoTranslateSites.length = 0;
+      autoTranslateSites.push(...prevList);
+      if (savedSettings) {
+        savedSettings.autoTranslateSites = JSON.parse(JSON.stringify(prevList));
+      }
+      const err = (saveResp && saveResp.error) || chrome.runtime.lastError || {};
+      showAutoSiteErrorFn(t(currentUiLocale, 'err_add_site_failed', { error: (err && err.message) || t(currentUiLocale, 'err_cannot_save') }));
+      return false;
+    }
+    if (typeof renderAutoSites === 'function') renderAutoSites();
+    const enableRes = await enableSiteForOriginFn(norm);
+    if (!enableRes.ok) {
+      showAutoSiteErrorFn(enableRes.reason === 'permission'
+        ? t(currentUiLocale, 'msg_site_added_need_perm', { origin: norm })
+        : t(currentUiLocale, 'msg_site_added_enable_failed', { origin: norm }));
+    }
+    const targetOrigin = extractOrigin(norm) || norm;
+    if (currentConsent && targetOrigin === currentConsent.siteOrigin && typeof loadConsent === 'function') {
+      await loadConsent();
+    }
+    if (typeof refreshSiteDotsFn === 'function') {
+      refreshSiteDotsFn();
+    }
+    return true;
+  } finally {
+    if (hadPendingAutosave && typeof markDirty === 'function') {
+      markDirty();
+    }
   }
-  autoTranslateSites.length = 0;
-  autoTranslateSites.push(...updatedList);
-  if (savedSettings) {
-    savedSettings.autoTranslateSites = JSON.parse(JSON.stringify(updatedList));
-  }
-  if (typeof renderAutoSites === 'function') renderAutoSites();
-  const enableRes = await enableSiteForOriginFn(norm);
-  if (!enableRes.ok) {
-    showAutoSiteErrorFn(enableRes.reason === 'permission'
-      ? t(currentUiLocale, 'msg_site_added_need_perm', { origin: norm })
-      : t(currentUiLocale, 'msg_site_added_enable_failed', { origin: norm }));
-  }
-  if (currentConsent && norm === currentConsent.siteOrigin && typeof loadConsent === 'function') {
-    await loadConsent();
-  }
-  if (typeof refreshSiteDotsFn === 'function') {
-    refreshSiteDotsFn();
-  }
-  return true;
 }
 
 // Draft row: opened by the + icon. Input is prefilled with the current
@@ -246,14 +263,15 @@ export function createAutoSiteCallbacks({
   showAutoSiteError,
   hideAutoSiteError,
   markDirty,
-  getSettingsNotLoadedMsg
+  getSettingsNotLoadedMsg,
+  quiesceAutosave
 } = {}) {
   return {
     onEnable: async (site, enableBtn) => {
       if (typeof hideAutoSiteError === 'function') hideAutoSiteError();
-      enableBtn.disabled = true;
+      if (enableBtn) enableBtn.disabled = true;
       const res = await enableSiteForOrigin(site.origin);
-      enableBtn.disabled = false;
+      if (enableBtn) enableBtn.disabled = false;
       if (!res.ok && typeof showAutoSiteError === 'function') {
         showAutoSiteError(res.reason === 'permission'
           ? t(currentUiLocale, 'err_perm_site_needed', { origin: site.origin })
@@ -276,29 +294,62 @@ export function createAutoSiteCallbacks({
         if (typeof showAutoSiteError === 'function') showAutoSiteError(getSettingsNotLoadedMsg());
         return;
       }
-      const sites = getAutoTranslateSites();
-      const updatedList = sites.filter((s) => (s.origin || s) !== site.origin);
-      deleteBtn.disabled = true;
+      if (deleteBtn) deleteBtn.disabled = true;
+      const hadPendingAutosave = typeof quiesceAutosave === 'function' ? Boolean(await quiesceAutosave()) : false;
+      try {
+        const sites = getAutoTranslateSites();
+        const prevList = [...sites];
+        const updatedList = sites.filter((s) => (s.origin || s) !== site.origin);
 
-      const saveResp = await new Promise((resolve) => {
-        chrome.runtime.sendMessage({
-          action: 'SAVE_SETTINGS',
-          settings: { autoTranslateSites: updatedList }
-        }, resolve);
-      });
-
-      if (chrome.runtime.lastError || !saveResp || saveResp.error) {
-        const err = saveResp?.error || chrome.runtime.lastError;
-        if (typeof showAutoSiteError === 'function') {
-          showAutoSiteError(t(currentUiLocale, 'err_delete_site_failed', { error: err?.message || t(currentUiLocale, 'err_cannot_save') }));
+        setAutoTranslateSites(updatedList);
+        if (savedSettings) {
+          savedSettings.autoTranslateSites = JSON.parse(JSON.stringify(updatedList));
         }
-        deleteBtn.disabled = false;
-        return;
-      }
 
-      setAutoTranslateSites(updatedList);
-      savedSettings.autoTranslateSites = JSON.parse(JSON.stringify(updatedList));
-      if (typeof renderAutoSites === 'function') renderAutoSites();
+        const saveResp = await new Promise((resolve) => {
+          chrome.runtime.sendMessage({
+            action: 'SAVE_SETTINGS',
+            settings: { autoTranslateSites: updatedList }
+          }, resolve);
+        });
+
+        if (chrome.runtime.lastError || !saveResp || saveResp.error) {
+          setAutoTranslateSites(prevList);
+          if (savedSettings) {
+            savedSettings.autoTranslateSites = JSON.parse(JSON.stringify(prevList));
+          }
+          const err = saveResp?.error || chrome.runtime.lastError;
+          if (typeof showAutoSiteError === 'function') {
+            showAutoSiteError(t(currentUiLocale, 'err_delete_site_failed', { error: err?.message || t(currentUiLocale, 'err_cannot_save') }));
+          }
+          if (deleteBtn) deleteBtn.disabled = false;
+          return;
+        }
+
+        const removedOrigin = extractOrigin(site.origin || site) || (site.origin || site);
+        const stillHasOrigin = updatedList.some(
+          (s) => (extractOrigin(s.origin || s) || (s.origin || s)) === removedOrigin
+        );
+        if (!stillHasOrigin && removedOrigin) {
+          await new Promise((resolve) => {
+            chrome.runtime.sendMessage({
+              action: 'SET_SITE_ENABLED',
+              origin: removedOrigin,
+              enabled: false
+            }, resolve);
+          });
+          if (typeof loadConsent === 'function') {
+            await loadConsent();
+          }
+        }
+
+        if (typeof renderAutoSites === 'function') renderAutoSites();
+        if (typeof refreshSiteDots === 'function') refreshSiteDots();
+      } finally {
+        if (hadPendingAutosave && typeof markDirty === 'function') {
+          markDirty();
+        }
+      }
     },
     onSourceLangChange: () => markDirty(),
     onTargetLangChange: () => markDirty(),

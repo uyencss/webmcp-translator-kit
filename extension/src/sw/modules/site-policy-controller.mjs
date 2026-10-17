@@ -298,36 +298,77 @@ export async function handleSetSiteEnabledAction({
     await chrome.storage.local.set({ sites, registrations });
 
     // Abort active translation batches and purge queue entries for this origin
-    for (const [reqId, active] of activeBatchControllers.entries()) {
-      if (active.origin === normOrigin) {
-        try { active.controller.abort('site_disabled'); } catch {}
-        activeBatchControllers.delete(reqId);
-      }
-    }
-    for (const [tId, queue] of tabQueues.entries()) {
-      const remaining = [];
-      for (const entry of queue) {
-        if (entry.origin === normOrigin) {
-          if (entry.timer) clearTimeout(entry.timer);
-          entry.resolve(createTypedError(
-            'OPT_IN_REQUIRED',
-            'Translation is disabled for site',
-            false,
-            { origin: normOrigin, effectiveConsent: 'off' }
-          ));
-        } else {
-          remaining.push(entry);
-        }
-      }
-      if (remaining.length > 0) {
-        tabQueues.set(tId, remaining);
-      } else {
-        tabQueues.delete(tId);
-      }
-    }
+    abortOriginWork({
+      origin: normOrigin,
+      abortReason: 'site_disabled',
+      activeBatchControllers,
+      tabQueues,
+      makeQueueError: (origin) => createTypedError(
+        'OPT_IN_REQUIRED',
+        'Translation is disabled for site',
+        false,
+        { origin, effectiveConsent: 'off' }
+      )
+    });
   }
   notifyAllWidgetStateChanged();
   return { ok: true };
+}
+
+export function abortOriginWork({ origin, abortReason, activeBatchControllers, tabQueues, makeQueueError }) {
+  if (!origin) return;
+  for (const [reqId, active] of activeBatchControllers.entries()) {
+    if (active.origin === origin) {
+      try { active.controller.abort(abortReason); } catch {}
+      activeBatchControllers.delete(reqId);
+    }
+  }
+  for (const [tId, queue] of tabQueues.entries()) {
+    const remaining = [];
+    for (const entry of queue) {
+      if (entry.origin === origin) {
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.resolve(makeQueueError(origin));
+      } else {
+        remaining.push(entry);
+      }
+    }
+    if (remaining.length > 0) {
+      tabQueues.set(tId, remaining);
+    } else {
+      tabQueues.delete(tId);
+    }
+  }
+}
+
+export function abortRevokedAutoTranslateOrigins({ oldSites = [], newSites = [], activeBatchControllers, tabQueues }) {
+  const toOriginSet = (list) => new Set(
+    (list || [])
+      .filter((s) => (typeof s === 'string' ? true : s.autoStart !== false))
+      .map((s) => {
+        const raw = typeof s === 'string' ? s : s.origin;
+        return normalizeOrigin(raw) || raw;
+      })
+      .filter(Boolean)
+  );
+  const oldAutoOrigins = toOriginSet(oldSites);
+  const newAutoOrigins = toOriginSet(newSites);
+  for (const oldOrigin of oldAutoOrigins) {
+    if (!newAutoOrigins.has(oldOrigin)) {
+      abortOriginWork({
+        origin: oldOrigin,
+        abortReason: 'auto_translate_disabled',
+        activeBatchControllers,
+        tabQueues,
+        makeQueueError: (origin) => createTypedError(
+          'ABORTED',
+          'Translation aborted because auto-translate was disabled for this site',
+          false,
+          { origin, reason: 'auto_translate_disabled' }
+        )
+      });
+    }
+  }
 }
 
 export async function handleEnsureContentAction({

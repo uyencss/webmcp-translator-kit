@@ -167,7 +167,8 @@ import {
   handleSetSiteEnabledAction,
   handleEnsureContentAction,
   handleSetTabOverrideAction,
-  handleCancelPendingAction
+  handleCancelPendingAction,
+  abortRevokedAutoTranslateOrigins
 } from './sw/modules/site-policy-controller.mjs';
 import {
   pushWidgetStateChanged as pushWidgetStateChangedModule,
@@ -911,6 +912,13 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
         if (hasExplicitConsentPatch && consentGenerationAtRequest === dataConsentRevocationGeneration) {
           dataConsentRevocationPending = false;
         }
+
+        abortRevokedAutoTranslateOrigins({
+          oldSites: oldSettings.autoTranslateSites,
+          newSites: migrated.autoTranslateSites,
+          activeBatchControllers,
+          tabQueues
+        });
 
         // Refresh open widgets when presentation settings, enabled sites, or global data consent changes.
         const functionalChanged = Boolean(

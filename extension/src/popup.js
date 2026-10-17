@@ -334,22 +334,27 @@ if (typeof document !== 'undefined') {
     autosaveIdleWaiters.splice(0).forEach(resolve => resolve());
   }
 
+  async function quiesceAutosave() {
+    let hadPendingTimer = Boolean(autosaveTimer);
+    if (autosaveTimer) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = null;
+    }
+    await waitForAutosaveIdle();
+    if (autosaveTimer) {
+      clearTimeout(autosaveTimer);
+      autosaveTimer = null;
+      hadPendingTimer = true;
+    }
+    return hadPendingTimer;
+  }
+
   function saveFavoriteToggle(scopeKey, model, favorite) {
     const operation = favoriteWriteQueue.then(async () => {
       if (!settingsLoaded) throw new Error(getSettingsNotLoadedMsg());
       if (typeof favorite !== 'boolean') throw new Error(t(currentUiLocale, 'err_favorite_invalid'));
 
-      let saveFormAfter = Boolean(autosaveTimer);
-      if (autosaveTimer) {
-        clearTimeout(autosaveTimer);
-        autosaveTimer = null;
-      }
-      await waitForAutosaveIdle();
-      if (autosaveTimer) {
-        clearTimeout(autosaveTimer);
-        autosaveTimer = null;
-        saveFormAfter = true;
-      }
+      const saveFormAfter = await quiesceAutosave();
 
       favoriteWriteInFlight = true;
       try {
@@ -699,7 +704,6 @@ if (typeof document !== 'undefined') {
     btnResetFabSize,
     onPresentationChange: (opts) => broadcastWidgetPresentation(opts),
     onDirty: () => {
-      flushAutosave();
       markDirty();
     },
     attachListeners: false
@@ -1707,7 +1711,6 @@ if (typeof document !== 'undefined') {
       const chip = e.target.closest('.mascot-chip');
       if (chip && chip.dataset.mascot) {
         applyFabMascot(chip.dataset.mascot);
-        flushAutosave();
         markDirty();
       }
     });
@@ -1728,7 +1731,6 @@ if (typeof document !== 'undefined') {
         if (chip && chip.dataset.mascot) {
           e.preventDefault();
           applyFabMascot(chip.dataset.mascot);
-          flushAutosave();
           markDirty();
         }
       }
@@ -1738,7 +1740,6 @@ if (typeof document !== 'undefined') {
         if (targetChip && targetChip.dataset.mascot) {
           applyFabMascot(targetChip.dataset.mascot);
           targetChip.focus();
-          flushAutosave();
           markDirty();
         }
       }
@@ -1878,7 +1879,7 @@ if (typeof document !== 'undefined') {
         getCurrentConsent: () => currentConsent,
         currentUiLocale, t, enableSiteForOrigin, loadConsent, refreshSiteDots,
         renderAutoSites, showAutoSiteError, hideAutoSiteError, markDirty,
-        getSettingsNotLoadedMsg
+        getSettingsNotLoadedMsg, quiesceAutosave
       })
     });
   }
@@ -1888,7 +1889,7 @@ if (typeof document !== 'undefined') {
       norm, settingsLoaded, autoTranslateSites, savedSettings, sendMsg,
       enableSiteForOriginFn: enableSiteForOrigin, currentConsent, loadConsent,
       renderAutoSites, refreshSiteDotsFn: refreshSiteDots, showAutoSiteErrorFn: showAutoSiteError,
-      getSettingsNotLoadedMsg, currentUiLocale, t
+      getSettingsNotLoadedMsg, currentUiLocale, t, quiesceAutosave, markDirty
     });
   }
 

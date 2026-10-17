@@ -424,35 +424,6 @@ export function createOpenAICompatibleAdapter(config = {}) {
       });
     }
 
-    // 4. Construct request payload
-    const systemPrompt = [
-      'You are a professional web page text translator.',
-      `Translate each given item from ${sourceLanguage} to ${targetLanguage}.`,
-      'Preserve technical codes, punctuation, and formatting.',
-      'Output MUST be valid strictly formatted JSON with the exact structure:',
-      '{"results": [{"id": "...", "revision": 0, "text": "..."}]}',
-      'Each result item MUST have matching "id" and "revision" identical to the input item.',
-      'Do not include explanations, notes, or markdown formatting.'
-    ].join(' ');
-
-    const requestItems = items.map((it) => ({
-      id: it.id,
-      revision: it.revision,
-      text: it.text
-    }));
-
-    const payload = {
-      model: targetModel,
-      stream: true,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: JSON.stringify(requestItems) }
-      ],
-      temperature: 0.1
-    };
-
-    let requestBody = JSON.stringify(payload);
-
     const batchStart = now();
 
     async function executeSingleBatch(batchItems) {

@@ -3599,6 +3599,7 @@
 
     function applyState(st) {
       if (!st) return;
+      const wasAutoStart = widgetState.autoStart === true;
       if (st.isPresentation) {
         lastPresentationTime = Date.now();
       }
@@ -3675,7 +3676,8 @@
       if (!st.isPresentation) {
         const dataConsentAccepted = widgetState.dataConsentAccepted === true;
         const isEffectiveOn = widgetState.effective === 'on' && dataConsentAccepted;
-        if (!dataConsentAccepted || !isEffectiveOn || widgetState.permission !== true || widgetState.hasKey !== true) {
+        const autoStartRevoked = wasAutoStart && widgetState.autoStart !== true;
+        if (!dataConsentAccepted || !isEffectiveOn || widgetState.permission !== true || widgetState.hasKey !== true || autoStartRevoked) {
           if (autoStartTimer) {
             clearTimeout(autoStartTimer);
             autoStartTimer = null;
