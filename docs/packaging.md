@@ -104,7 +104,7 @@ Từ phiên bản Chrome hiện đại (M137+), Chrome siết chặt chính sác
   1. Mở trình duyệt và truy cập `chrome://extensions/`.
   2. Bật công tắc **Developer mode** ở góc trên bên phải.
   3. Bấm **Load unpacked** (Tải tiện ích đã giải nén).
-  4. Trỏ vào thư mục `packages/webmcp-translator-kit/extension/dist` (hoặc thư mục giải nén từ file `dist-artifacts/webmcp-translator-kit-<version>.zip`).
+  4. Trỏ vào thư mục `apps/webmcp-translator-kit/extension/dist` (hoặc thư mục giải nén từ file `dist-artifacts/webmcp-translator-kit-<version>.zip`).
   5. Xác nhận extension hiển thị với ID chính xác: `feicbphhimmhddfdlahlfmhkhodkdffl`.
 - **Cài đặt file CRX**:
   - Trên Chrome Stable, thao tác kéo-thả file `.crx` trực tiếp từ bên ngoài vào cửa sổ trình duyệt bị chặn theo mặc định để ngăn mã độc.

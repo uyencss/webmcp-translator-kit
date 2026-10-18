@@ -2,7 +2,7 @@
 
 > **Document Version**: 1.0.0  
 > **Status**: IN_PROGRESS  
-> **Target Package**: `packages/webmcp-translator-kit`  
+> **Target Package**: `apps/webmcp-translator-kit`  
 > **Orchestrator**: Antigravity Coordinator (AGY IDE)  
 > **Primary Writer**: AGY Gemini Flash 3.8 (`gemini-3.8-flash-high`)  
 > **Reviewer L1 (Contributor Pre-accept)**: OpenCode Muse Spark 1.3 Contributor (`opencode-go/muse-spark-1.3-contributor`)  
@@ -14,7 +14,7 @@
 
 Hiện tại, nút icon nổi (`#wmt-fab`) của WebMCP Translator trên trang web chỉ hiển thị một icon SVG mặc định (biểu tượng dịch thuật hai ngôn ngữ A/文) và thanh trượt kích thước `fabSize` (0.75x – 1.50x).
 
-Theo cảm hứng từ `packages/webmcp-floating-bot` (với các mascot bot phong phú như `astro-fox`, `cyber-cat`, `mech-owl`, `robot-chibi`, `spark-orb`), tính năng này mang lại sự sinh động, thân thiện và cá nhân hóa cho người dùng khi duyệt web và đọc truyện/tài liệu:
+Theo cảm hứng từ `apps/webmcp-floating-bot` (với các mascot bot phong phú như `astro-fox`, `cyber-cat`, `mech-owl`, `robot-chibi`, `spark-orb`), tính năng này mang lại sự sinh động, thân thiện và cá nhân hóa cho người dùng khi duyệt web và đọc truyện/tài liệu:
 1. **Bộ sưu tập 5 Mascot đa ngôn ngữ** mang tinh thần học tập & dịch thuật (Duolingo-inspired, polyglot companions):
    - `default`: Biểu tượng dịch thuật chuẩn (Classic Vector SVG).
    - `polyglot-owl`: Chú cú xanh thông thái, đeo tai nghe mini hoặc mũ cử nhân (vibe Duolingo / tri thức ngôn ngữ).

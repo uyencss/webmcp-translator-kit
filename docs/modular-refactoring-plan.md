@@ -1,6 +1,6 @@
 # Plan: Modular Refactoring Architecture for WebMCP Translator Kit
 
-**Target Package**: `@gyga-browser/webmcp-translator-kit` (`packages/webmcp-translator-kit`)  
+**Target Package**: `@gyga-browser/webmcp-translator-kit` (`apps/webmcp-translator-kit`)  
 **Author / Orchestrator**: Antigravity Coordinator  
 **Baseline Git Commit**: `6b71c04` (Clean working tree)  
 **Verification Target**: 409/409 unit/integration tests passing, `CONTRACT_OK`, `CLOSURE_OK`, clean Chrome Web Store dist build  

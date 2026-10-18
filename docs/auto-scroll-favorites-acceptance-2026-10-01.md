@@ -1,6 +1,6 @@
 # Translator auto-scroll and provider favorites — acceptance record
 
-Date: 2026-10-02 (Asia/Ho_Chi_Minh). Owner: `packages/webmcp-translator-kit`. This record covers candidate `translator-c2` and the exact source changes in this candidate worktree. It does not authorize push, release, Chrome Web Store submission, or production rollout.
+Date: 2026-10-02 (Asia/Ho_Chi_Minh). Owner: `apps/webmcp-translator-kit`. This record covers candidate `translator-c2` and the exact source changes in this candidate worktree. It does not authorize push, release, Chrome Web Store submission, or production rollout.
 
 ## User-visible changes
 
@@ -60,5 +60,5 @@ The checklist below records gates that were pending when this source record was 
 
 - [ ] Fresh Muse 1.3 review-readonly pre-acceptance on the final exact commit/tree; this remains a hygiene review because Muse wrote the implementation.
 - [ ] Final direct Claude Opus 5.5 review and fresh native Codex Sol 6.1 high review on that same commit/tree. The user explicitly changed the task model from pinned gpt-5.6-sol to gpt-6.1-sol high after provider capacity failures; the native subagent route is used because the CLI account rejects that model ID. Actual route and receipts are recorded in the outer ledger.
-- [ ] Owner reconciliation: packages/webmcp-translator-kit remains at baseline 227e0694a49f9cc0faff5adedada33ef587183bc / tree fba2855de9d14543a3ba6f877d4f40f9c54c7f67 with separate dirty Store docs/assets. Record RECONCILIATION_BLOCKED_OWNER_DRIFT; do not promote until the owner is re-pinned after reconciliation.
+- [ ] Owner reconciliation: apps/webmcp-translator-kit remains at baseline 227e0694a49f9cc0faff5adedada33ef587183bc / tree fba2855de9d14543a3ba6f877d4f40f9c54c7f67 with separate dirty Store docs/assets. Record RECONCILIATION_BLOCKED_OWNER_DRIFT; do not promote until the owner is re-pinned after reconciliation.
 - [ ] Push and Chrome Web Store release remain outside this task.
