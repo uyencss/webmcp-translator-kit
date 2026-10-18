@@ -2631,8 +2631,8 @@
     host.setAttribute('data-wmt-ignore', 'true');
     host.style.cssText = 'position:fixed;bottom:16px;right:16px;z-index:2147483647;line-height:normal;';
 
-    // Attach open Shadow DOM
-    const shadow = host.attachShadow({ mode: 'open' });
+    // Attach closed Shadow DOM
+    const shadow = host.attachShadow({ mode: 'closed' });
 
     const style = document.createElement('style');
     style.textContent = `
