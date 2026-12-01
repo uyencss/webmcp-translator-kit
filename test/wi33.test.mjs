@@ -283,7 +283,7 @@ test('F3: error-JSON-no-bisect ({"error":"Unauthorized"} produces 1 provider cal
   const router = createDirect9Router({
     baseURL: 'http://127.0.0.1:9090/v1',
     apiKey: 'test-key',
-    model: 'ag/gemini-3.8-flash',
+    model: 'ag/gemini-4-hydrogen-low',
     fetchImpl,
     ...fastOptions
   });
@@ -339,7 +339,7 @@ test('F4: min-split-bound (batch of 4 retries once as [4,4], never splits into [
   const router = createDirect9Router({
     baseURL: 'http://127.0.0.1:9090/v1',
     apiKey: 'test-key',
-    model: 'ag/gemini-3.8-flash',
+    model: 'ag/gemini-4-hydrogen-low',
     fetchImpl,
     ...fastOptions
   });
@@ -418,7 +418,7 @@ test('F4 (b): batch of 8 splits into halves both >= 4 [8, 4, 4]', async () => {
   const router = createDirect9Router({
     baseURL: 'http://127.0.0.1:9090/v1',
     apiKey: 'test-key',
-    model: 'ag/gemini-3.8-flash',
+    model: 'ag/gemini-4-hydrogen-low',
     fetchImpl,
     ...fastOptions
   });

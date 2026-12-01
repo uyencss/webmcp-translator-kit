@@ -166,7 +166,7 @@ test('settings: migrateSettings is strictly idempotent across multiple passes', 
     translationMode: 'full',
     widgetVisible: false,
     fallbacks: [
-      { id: 'fb1', model: 'ag/gemini-3.8-flash', baseURL: 'https://backup.com/v1' }
+      { id: 'fb1', model: 'ag/gemini-4-hydrogen-low', baseURL: 'https://backup.com/v1' }
     ],
     favoriteModels: ['fav-a', 'fav-b'],
     extra: 'preserved'
@@ -209,10 +209,10 @@ test('settings: validateSettings accepts valid v3 settings object', () => {
     translationMode: 'scroll-follow',
     widgetVisible: true,
     fallbacks: [
-      { id: 'fb1', model: 'ag/gemini-3.8-flash' },
+      { id: 'fb1', model: 'ag/gemini-4-hydrogen-low' },
       { id: 'fb2', baseURL: 'https://alt-router.com/v1', model: 'gpt-4o-mini' }
     ],
-    favoriteModels: ['do/deepseek-v4.1-flash', 'ag/gemini-3.8-flash'],
+    favoriteModels: ['do/deepseek-v4.1-flash', 'ag/gemini-4-hydrogen-low'],
     rateLimits: {
       windowSeconds: 60,
       tab: { maxBatches: 4, maxSourceCodePoints: 12000 },

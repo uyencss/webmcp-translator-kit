@@ -79,7 +79,7 @@ test('Sol 6.1 Blocker 1: popup.js delegates fallback rows to renderFallbackList 
     renderFallbackList({
       container: populatedContainer,
       fallbacks: [
-        { id: 'fb1', model: 'ag/gemini-3.8-flash', baseURL: 'https://api.example/v1' },
+        { id: 'fb1', model: 'ag/gemini-4-hydrogen-low', baseURL: 'https://api.example/v1' },
         { id: 'fb2', model: 'do/glm-5.3-flash', baseURL: 'https://api2.example/v1' }
       ],
       btnAddFallback: btnAdd,

@@ -81,7 +81,7 @@ test('WI-12: per-site model dropdown options include full discoveredModels and i
     'ag/gemini-3.1-pro-low',
     'do/glm-5.3-flash',
     'do/deepseek-v4.1-flash',
-    'ag/gemini-3.8-flash'
+    'ag/gemini-4-hydrogen-low'
   ];
   const mockDiscoveredModels = [
     { id: 'custom-model-alpha' },

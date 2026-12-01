@@ -22,7 +22,7 @@ export const RECOMMENDED_MODELS = [
   'ag/gemini-3.1-pro-low',
   'do/glm-5.3-flash',
   'do/deepseek-v4.1-flash',
-  'ag/gemini-3.8-flash'
+  'ag/gemini-4-hydrogen-low'
 ];
 
 import { buildExportPayload, executeExportConfig, saveKeysFromInputs, handleDeleteApiKey } from './popup/modules/config-io.mjs';

@@ -3511,7 +3511,7 @@ async function runSingleAttempt() {
 
       // Configure primary model + fallbacks
       const fbPrimaryModel = 'ag/gemini-3.1-pro-low';
-      const fbSecondaryModel = 'ag/gemini-3.8-flash';
+      const fbSecondaryModel = 'ag/gemini-4-hydrogen-low';
 
       await cdp.evaluate(`
         (async () => {
@@ -3602,7 +3602,7 @@ async function runSingleAttempt() {
             translationMode: 'scroll-follow',
             widgetVisible: true,
             favoriteModels: ['fav-test-model'],
-            fallbacks: [{ id: 'fb1', model: 'ag/gemini-3.8-flash' }]
+            fallbacks: [{ id: 'fb1', model: 'ag/gemini-4-hydrogen-low' }]
           }
         }, { url: 'chrome-extension://${EXPECTED_EXT_ID}/popup.html' })
       `, swSessionId, true);
@@ -3631,7 +3631,7 @@ async function runSingleAttempt() {
       assert.deepEqual(afterPartial.settings.favoriteModels, ['fav-test-model'], 'favoriteModels must be preserved intact');
       assert.equal(afterPartial.settings.translationMode, 'scroll-follow', 'translationMode must be preserved intact');
       assert.equal(afterPartial.settings.widgetVisible, true, 'widgetVisible must be preserved intact');
-      assert.deepEqual(afterPartial.settings.fallbacks, [{ id: 'fb1', model: 'ag/gemini-3.8-flash' }], 'fallbacks must be preserved intact');
+      assert.deepEqual(afterPartial.settings.fallbacks, [{ id: 'fb1', model: 'ag/gemini-4-hydrogen-low' }], 'fallbacks must be preserved intact');
 
       const revAfterModel = afterPartial.configRevision;
       assert.ok(revAfterModel > revBaseline, 'Changing primary model MUST bump configRevision');
@@ -5361,7 +5361,7 @@ async function runSingleAttempt() {
 
       const popupSender = `{ url: 'chrome-extension://${EXPECTED_EXT_ID}/popup.html' }`;
       const t49PrimaryModel = 'ag/gemini-3.1-pro-low';
-      const t49SecondaryModel = 'ag/gemini-3.8-flash';
+      const t49SecondaryModel = 'ag/gemini-4-hydrogen-low';
       const primaryKey = 'sk-primary-test-key-t49';
       const fbCustomKey = 'sk-fb-custom-key-t49';
       const fbCustomBaseURL = `http://127.0.0.1:${SMOKE_PORT}/fallback-v2/v1`;
@@ -6306,7 +6306,7 @@ async function runSingleAttempt() {
             action: 'SAVE_SETTINGS',
             settings: {
               baseURL: 'http://127.0.0.1:${SMOKE_PORT}/v1',
-              model: 'ag/gemini-3.8-flash',
+              model: 'ag/gemini-4-hydrogen-low',
               translationMode: 'full'
             }
           }, popupSender);
@@ -6328,7 +6328,7 @@ async function runSingleAttempt() {
         window.__translatorDom.executeTranslation({
           sourceLanguage: 'auto',
           targetLanguage: 'vi',
-          model: 'ag/gemini-3.8-flash'
+          model: 'ag/gemini-4-hydrogen-low'
         })
       `, t54Tab.sessionId, true);
       assert.ok(finalRes && finalRes.ok === true, 'executeTranslation must return ok:true');

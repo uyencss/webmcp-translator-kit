@@ -201,7 +201,7 @@ test('WI-25 F3: fav-add qua select lists models excluding current scope favorite
     'ag/gemini-3.1-pro-low',
     'do/glm-5.3-flash',
     'do/deepseek-v4.1-flash',
-    'ag/gemini-3.8-flash'
+    'ag/gemini-4-hydrogen-low'
   ];
   const discoveredModels = ['custom/model-alpha', 'custom/model-beta'];
 

@@ -45,7 +45,7 @@ test('bisect hội tụ (49 items fail → halves → đủ results)', async () 
     const userMsg = JSON.parse(payload.messages[1].content);
     calls.push({ count: userMsg.length, ids: userMsg.map((it) => it.id) });
 
-    // When batch has 49 items: simulate gemini-3.8-flash truncated zero-item output
+    // When batch has 49 items: simulate gemini-4-hydrogen-low truncated zero-item output
     if (userMsg.length === 49) {
       const chunks = [
         `data: ${JSON.stringify({ choices: [{ delta: { content: '{"results": [{"id": "' + userMsg[0].id + '", ' } }] })}\n\n`,
@@ -95,7 +95,7 @@ test('bisect hội tụ (49 items fail → halves → đủ results)', async () 
   const router = createDirect9Router({
     baseURL: 'http://127.0.0.1:9090/v1',
     apiKey: 'test-key',
-    model: 'ag/gemini-3.8-flash',
+    model: 'ag/gemini-4-hydrogen-low',
     fetchImpl,
     ...fastOptions
   });
@@ -149,7 +149,7 @@ test('stream-rỗng error ngay không retry', async () => {
   const router = createDirect9Router({
     baseURL: 'http://127.0.0.1:9090/v1',
     apiKey: 'test-key',
-    model: 'ag/gemini-3.8-flash',
+    model: 'ag/gemini-4-hydrogen-low',
     fetchImpl,
     ...fastOptions
   });
@@ -215,7 +215,7 @@ test('abort giữa bisect dừng sạch', async () => {
   const router = createDirect9Router({
     baseURL: 'http://127.0.0.1:9090/v1',
     apiKey: 'test-key',
-    model: 'ag/gemini-3.8-flash',
+    model: 'ag/gemini-4-hydrogen-low',
     fetchImpl,
     ...fastOptions
   });

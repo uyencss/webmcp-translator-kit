@@ -70,7 +70,7 @@ export function createFakeServer(port = parseInt(process.env.SMOKE_PORT || '8089
         data: [
           { id: 'do/deepseek-v4.1-flash', object: 'model' },
           { id: 'ag/gemini-3.1-pro-low', object: 'model' },
-          { id: 'ag/gemini-3.8-flash', object: 'model' },
+          { id: 'ag/gemini-4-hydrogen-low', object: 'model' },
           { id: 'do/glm-5.3-flash', object: 'model' },
           { id: 'gpt-4o-mini', object: 'model' },
           { id: 'claude-3-5-sonnet', object: 'model' }

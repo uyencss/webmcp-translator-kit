@@ -494,7 +494,7 @@ test('WI-34 (adapter): direct9router marks exhausted: true on zero-item SSE stre
   const router = createDirect9Router({
     baseURL: 'http://127.0.0.1:9090/v1',
     apiKey: 'test-key',
-    model: 'ag/gemini-3.8-flash',
+    model: 'ag/gemini-4-hydrogen-low',
     fetchImpl,
     ...fastOptions
   });
@@ -520,7 +520,7 @@ test('WI-34 (adapter): direct9router does NOT mark exhausted on standard HTTP 40
   const router = createDirect9Router({
     baseURL: 'http://127.0.0.1:9090/v1',
     apiKey: 'test-key',
-    model: 'ag/gemini-3.8-flash',
+    model: 'ag/gemini-4-hydrogen-low',
     fetchImpl,
     ...fastOptions
   });
