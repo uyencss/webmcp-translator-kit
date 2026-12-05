@@ -23,6 +23,7 @@ const contentModules = [
   'chunker.js',
   'engine.js',
   'scroll-observer.js',
+  'widget-styles.js',
   'widget-dom.js',
   'messages.js',
 ];
@@ -40,7 +41,7 @@ for (const mod of contentModules) {
 
 const banner = `// WebMCP Translator Kit — Content Script Runtime Bundle
 // AUTO-GENERATED from extension/src/content/modules/*.js via scripts/sync-content.mjs. DO NOT EDIT DIRECTLY.
-// Source modules: extension/src/content/modules/{constants,walker,chunker,engine,scroll-observer,widget-dom,messages}.js
+// Source modules: extension/src/content/modules/{constants,walker,chunker,engine,scroll-observer,widget-styles,widget-dom,messages}.js
 `;
 
 const bundled = banner + contents.join('\n');

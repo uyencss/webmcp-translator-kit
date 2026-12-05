@@ -50,7 +50,7 @@ export function renderLocalizedElements(doc, loc, t, { selectUiLocale, modalTitl
   });
   doc.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
     const k = el.getAttribute('data-i18n-placeholder');
-    if (k) {
+    if (k && el.tagName !== 'SELECT') {
       el.placeholder = t(loc, k);
       el.setAttribute('placeholder', t(loc, k));
     }
@@ -67,5 +67,6 @@ export function renderLocalizedElements(doc, loc, t, { selectUiLocale, modalTitl
   if (modalTitle) {
     if (activeModal === 'config') modalTitle.textContent = t(loc, 'tab_config');
     else if (activeModal === 'log') modalTitle.textContent = t(loc, 'tab_log');
+    else if (activeModal === 'consent') modalTitle.textContent = t(loc, 'consent_modal_title');
   }
 }

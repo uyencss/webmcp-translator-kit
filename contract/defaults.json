@@ -12,7 +12,7 @@
   "batch": {
     "maxItems": 64,
     "maxSourceBytesUtf8": 24576,
-    "maxResponseBytes": 65536
+    "maxResponseBytes": 262144
   },
   "rateLimits": {
     "windowSeconds": 60,
@@ -75,6 +75,15 @@
         "add recovery.splitMaxDepth=2",
         "add recovery.splitMinItems=8",
         "content: per-chunk recovery; never abort the run on a single chunk failure; report applied/failed; second click resumes untranslated nodes"
+      ]
+    },
+    {
+      "date": "2026-12-05",
+      "reason": "real-page CAP_EXCEEDED incident on streaming SSE (opencode-go/hy4-flash via local Bridge :8421): 64-item / 24 KiB batch exceeded 65536 bytes because SSE per-chunk JSON framing (~220 B/chunk) was counted as response content bytes",
+      "changes": [
+        "batch.maxResponseBytes 65536->262144 (256 KiB content cap)",
+        "adapter: separate SSE raw wire safety cap (maxSseWireBytes >= 4 MiB) from decoded content byte cap",
+        "schemas: align translateBatch.{request,result} maxItems 32->64 with defaults.json"
       ]
     }
   ],

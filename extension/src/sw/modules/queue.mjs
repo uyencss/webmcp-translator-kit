@@ -2,6 +2,7 @@
 // Handles watchdog reconciliation, fallback plans, provider chain calculations, and error categorization
 
 import { normalizeOrigin } from '../../consent.mjs';
+import { DEFAULT_MODEL } from '../../settings.mjs';
 
 export const STOP_ERROR_CODES = Object.freeze([
   'HTTP_401',
@@ -214,7 +215,7 @@ export function extractHost(urlStr) {
 }
 
 export function resolveFallbackChain(settings = {}, fallbackApiKeys = {}, primaryKey = '') {
-  const primaryModel = settings.model || 'ag/gemini-3.1-pro-low';
+  const primaryModel = settings.model || DEFAULT_MODEL;
   const configuredFallbacks = Array.isArray(settings.fallbacks) ? settings.fallbacks : [];
   const match = settings.fallbackConsumed && configuredFallbacks.find((fb) => fb && fb.model && fb.model.trim() === primaryModel);
   let primaryBaseURL = settings.baseURL || '';

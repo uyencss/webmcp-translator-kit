@@ -63,3 +63,39 @@ export function collectCleanFallbacks({
   }
   return { fallbacks: out, error: null };
 }
+
+export function attachRateLimitsToPatch(patch, { inputRateTab, inputRateSite, inputRateConcurrency, savedSettings }) {
+  if (!inputRateTab && !inputRateSite && !inputRateConcurrency) return;
+  const rlConfig = buildRateLimitsConfig({
+    tabBatches: inputRateTab ? inputRateTab.value : (savedSettings.rateLimits?.tab?.maxBatches || 4),
+    siteBatches: inputRateSite ? inputRateSite.value : (savedSettings.rateLimits?.site?.maxBatches || 12),
+    concurrency: inputRateConcurrency ? inputRateConcurrency.value : (savedSettings.providerConcurrency || 2),
+    savedLimits: savedSettings.rateLimits
+  });
+  patch.providerConcurrency = rlConfig.providerConcurrency;
+  patch.rateLimits = rlConfig.rateLimits;
+}
+
+export function createAutosaveIdleTracker() {
+  const waiters = [];
+  return {
+    waitForIdle(isInFlight) {
+      if (!isInFlight()) return Promise.resolve();
+      return new Promise((resolve) => waiters.push(resolve));
+    },
+    notifyIdle(isInFlight) {
+      if (isInFlight()) return;
+      waiters.splice(0).forEach((resolve) => resolve());
+    },
+    async quiesce({ getTimer, clearTimer, isInFlight }) {
+      let hadPending = Boolean(getTimer());
+      if (getTimer()) clearTimer();
+      await this.waitForIdle(isInFlight);
+      if (getTimer()) {
+        clearTimer();
+        hadPending = true;
+      }
+      return hadPending;
+    }
+  };
+}

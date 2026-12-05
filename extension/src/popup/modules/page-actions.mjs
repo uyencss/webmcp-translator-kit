@@ -62,7 +62,7 @@ export async function handleTranslatePage({
         updateStatus('error', t(currentUiLocale, 'privacy_note_insecure'));
         if (configMessageConnect) {
           configMessageConnect.textContent = t(currentUiLocale, 'privacy_note_insecure');
-          configMessageConnect.className = 'config-message text-danger';
+          configMessageConnect.className = 'config-message error';
         }
       } else {
         updateStatus('error', t(currentUiLocale, 'err_perm_required_base'));
@@ -70,15 +70,16 @@ export async function handleTranslatePage({
           configMessageConnect.textContent = basePerm.reason === 'invalid'
             ? t(currentUiLocale, 'err_base_url_invalid')
             : t(currentUiLocale, 'err_base_url_perm_needed');
-          configMessageConnect.className = 'config-message text-danger';
+          configMessageConnect.className = 'config-message error';
         }
       }
       if (typeof evaluateActionReadiness === 'function') evaluateActionReadiness();
       return;
     }
 
+    let consentState = currentConsent;
     const pageOrigin = activeTab?.url ? normalizeOrigin(activeTab.url) : null;
-    if (pageOrigin && !currentConsent.siteEnabled) {
+    if (pageOrigin && !consentState?.siteEnabled) {
       updateStatus('translating', t(currentUiLocale, 'status_enabling_site'));
       const enRes = typeof enableSiteForOrigin === 'function' ? await enableSiteForOrigin(pageOrigin) : { ok: false };
       if (!enRes.ok) {
@@ -89,7 +90,31 @@ export async function handleTranslatePage({
         if (typeof evaluateActionReadiness === 'function') evaluateActionReadiness();
         return;
       }
-      currentConsent.siteEnabled = true;
+      if (currentConsent) currentConsent.siteEnabled = true;
+      if (typeof loadConsent === 'function') {
+        const refreshed = await loadConsent();
+        if (refreshed) consentState = refreshed;
+      }
+    }
+
+    if (consentState?.tabOverride === 'off') {
+      const overrideResp = await new Promise((resolve) => {
+        chrome.runtime.sendMessage({
+          action: 'SET_TAB_OVERRIDE',
+          tabId: activeTab.id,
+          value: null
+        }, (resp) => {
+          const err = chrome.runtime.lastError;
+          resolve(err ? { error: { code: 'RUNTIME_MESSAGE_FAILED', message: err.message || 'Extension message failed' } } : resp);
+        });
+      });
+      if (overrideResp && overrideResp.error) {
+        if (typeof stopPolling === 'function') stopPolling();
+        updateStatus('error', typeof formatDetail === 'function' ? formatDetail('error', { error: overrideResp.error }) : (overrideResp.error.message || 'Error'));
+        if (typeof evaluateActionReadiness === 'function') evaluateActionReadiness();
+        return;
+      }
+      if (currentConsent) currentConsent.tabOverride = null;
       if (typeof loadConsent === 'function') await loadConsent();
     }
 
@@ -119,8 +144,8 @@ export async function handleTranslatePage({
     const currentSettings = {
       baseURL: savedSettings.baseURL || 'http://localhost:8080/v1',
       model: effectiveSiteModel,
-      sourceLanguage: savedSettings.sourceLanguage || selectSrcLang?.value || 'auto',
-      targetLanguage: savedSettings.targetLanguage || selectTgtLang?.value || 'vi',
+      sourceLanguage: (matchingSite && matchingSite.sourceLanguage) || savedSettings.sourceLanguage || selectSrcLang?.value || 'auto',
+      targetLanguage: (matchingSite && matchingSite.targetLanguage) || savedSettings.targetLanguage || selectTgtLang?.value || 'vi',
       translationMode: effectiveSiteMode
     };
 
@@ -170,7 +195,7 @@ export async function handleTranslatePage({
           return;
         }
 
-        if (currentMode === 'scroll-follow' || resp?.watching) {
+        if (effectiveSiteMode === 'scroll-follow' || resp?.watching) {
           if (typeof startPolling === 'function') startPolling();
           updateStatus('watching', typeof formatDetail === 'function' ? formatDetail('watching', {
             applied: resp?.applied || 0,

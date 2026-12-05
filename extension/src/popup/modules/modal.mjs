@@ -179,4 +179,31 @@ export function setupModalAndMenuTriggers({
     btnImportConfigConnect.addEventListener('click', () => inputImportConfigConnect.click());
     inputImportConfigConnect.addEventListener('change', () => triggerImportConfig(inputImportConfigConnect.files?.[0]));
   }
+
+  const settingsMenu = menuOverlay && typeof menuOverlay.querySelector === 'function'
+    ? menuOverlay.querySelector('[role="menu"]')
+    : null;
+  if (settingsMenu) {
+    settingsMenu.addEventListener('keydown', (e) => {
+      const items = Array.from(settingsMenu.querySelectorAll('[role="menuitem"]:not([disabled])'));
+      if (items.length === 0) return;
+      const idx = items.indexOf(document.activeElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        items[(idx + 1 + items.length) % items.length].focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const prevIdx = idx < 0 ? items.length - 1 : (idx - 1 + items.length) % items.length;
+        items[prevIdx].focus();
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        items[0].focus();
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        items[items.length - 1].focus();
+      } else if (e.key === 'Tab') {
+        closeMenu();
+      }
+    });
+  }
 }

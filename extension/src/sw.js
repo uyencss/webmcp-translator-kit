@@ -42,6 +42,7 @@ import {
 import {
   SETTINGS_VERSION,
   CURRENT_DATA_CONSENT_VERSION,
+  DEFAULT_MODEL,
   isDataConsentAccepted,
   DEFAULT_SETTINGS,
   migrateSettings,
@@ -53,7 +54,6 @@ import {
 
 const TRANSLATE_TIMEOUT_MS = 60000;
 const LIST_MODELS_TIMEOUT_MS = 15000;
-const DEFAULT_MODEL = 'ag/gemini-3.1-pro-low';
 
 let configRevision = 1;
 // A decline takes effect synchronously, before queued storage/cache cleanup can await.
@@ -102,6 +102,7 @@ import {
 import {
   createTypedError,
   isPrivilegedSender,
+  isTopFrameOrPrivilegedSender,
   verifyWidgetSender
 } from './sw/modules/security.mjs';
 
@@ -160,6 +161,7 @@ export {
 
 import { createTabLifecycleManager } from './sw/modules/tab-lifecycle.mjs';
 import { createAdmissionManager } from './sw/modules/admission-queue.mjs';
+import { handleTranslateBatchAction } from './sw/modules/translate-handler.mjs';
 import {
   resolveEffectiveSiteConfig as resolveEffectiveSiteConfigModule,
   reconcilePermissions as reconcilePermissionsModule,
@@ -416,6 +418,7 @@ const {
   getStoredSites,
   getStoredRegistrations,
   getStoredTabOverrides,
+  updateTabOverrides,
   resetStorageAccessStateForTest: _resetStorageAccessStateForTest,
   setTestStorageAccessFailure: _setTestStorageAccessFailure
 } = storageManager;
@@ -443,8 +446,7 @@ const admissionManager = createAdmissionManager({
   ensureStorageAccess,
   permissionContains,
   executeBatchTranslation: (args) => executeBatchTranslation(args),
-  translateBatch: (args) => translateBatch(args),
-  pushTranslateProgress
+  getConfigRevision: () => configRevision
 });
 
 const {
@@ -464,6 +466,7 @@ const tabLifecycleManager = createTabLifecycleManager({
   resolveTabPolicy,
   getStoredSites,
   getStoredTabOverrides,
+  updateTabOverrides,
   getStoredSettings,
   checkDataConsentAccepted,
   getEffectivePolicy,
@@ -569,8 +572,10 @@ async function translateBatch(input = {}) {
     );
   }
   const baseURL = input.baseURL || settings.baseURL;
-  const basePermError = await checkBaseUrlPermission(baseURL);
-  if (basePermError) return basePermError;
+  if (baseURL) {
+    const basePermError = await checkBaseUrlPermission(baseURL);
+    if (basePermError) return basePermError;
+  }
   if (_testMode && typeof _testTranslateBatch === 'function') {
     return await _testTranslateBatch(input);
   }
@@ -678,7 +683,10 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
   try {
     switch (message.action) {
       case 'PING':
-        return { ok: true, version: '0.1.2' };
+        return {
+          ok: true,
+          version: (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function' && chrome.runtime.getManifest()?.version) || '0.1.4'
+        };
 
       case 'GET_SETTINGS': {
         if (!isPrivilegedSender(sender)) {
@@ -890,7 +898,12 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
           } catch {}
         }
 
-        // Prune orphan fallback keys when a fallback is removed
+        await chrome.storage.local.set({ settings: migrated });
+        if (hasExplicitConsentPatch && consentGenerationAtRequest === dataConsentRevocationGeneration) {
+          dataConsentRevocationPending = false;
+        }
+
+        // Prune orphan fallback keys ONLY after settings write succeeds
         try {
           const resFbKeys = await chrome.storage.local.get(['fallback_api_keys']);
           const currentFbKeys = resFbKeys.fallback_api_keys || {};
@@ -908,11 +921,6 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
           }
         } catch {}
 
-        await chrome.storage.local.set({ settings: migrated });
-        if (hasExplicitConsentPatch && consentGenerationAtRequest === dataConsentRevocationGeneration) {
-          dataConsentRevocationPending = false;
-        }
-
         abortRevokedAutoTranslateOrigins({
           oldSites: oldSettings.autoTranslateSites,
           newSites: migrated.autoTranslateSites,
@@ -923,7 +931,10 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
         // Refresh open widgets when presentation settings, enabled sites, or global data consent changes.
         const functionalChanged = Boolean(
           dataConsentChanged ||
+          configChanged ||
           oldSettings.translationMode !== migrated.translationMode ||
+          oldSettings.showFavoritesOnly !== migrated.showFavoritesOnly ||
+          Boolean(favoriteToggleResult) ||
           JSON.stringify(oldSettings.autoTranslateSites) !== JSON.stringify(migrated.autoTranslateSites)
         );
         const presentationChanged = Boolean(
@@ -1081,6 +1092,7 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
           sender,
           message,
           resolveTabPolicy,
+          updateTabOverrides,
           activeBatchControllers,
           tabQueues,
           notifyAllWidgetStateChanged
@@ -1098,237 +1110,27 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
       }
 
       case 'TRANSLATE_BATCH': {
-        // Record current configRevision at dispatch time
-        const batchConfigRevision = configRevision;
-
-        // 1. Fail-closed storage access verification
-        await ensureStorageAccess();
-
-        // 1b. Fail-closed data consent verification (WI-51)
-        const storedSettings = await getStoredSettings();
-        if (!checkDataConsentAccepted(storedSettings)) {
-          return createTypedError(
-            'DATA_CONSENT_REQUIRED',
-            'Data consent not accepted — please accept terms in popup before translating',
-            false,
-            { dataConsentVersion: CURRENT_DATA_CONSENT_VERSION }
-          );
-        }
-
-        // 2. Sender metadata enforcement: only top frame of tab sender
-        if (!sender || typeof sender.frameId !== 'number' || sender.frameId !== 0) {
-          return createTypedError('PERMISSION_REQUIRED', 'Only top frame translation is permitted', false, {
-            permissionType: 'host'
-          });
-        }
-
-        if (!sender.tab || typeof sender.tab.id !== 'number') {
-          return createTypedError('PERMISSION_REQUIRED', 'Translation requires a valid tab sender', false, {
-            permissionType: 'host'
-          });
-        }
-
-        const senderRawUrl = sender.url || (sender.tab && sender.tab.url) || sender.origin;
-        const origin = normalizeOrigin(senderRawUrl);
-        if (!origin) {
-          return createTypedError('SITE_NOT_ALLOWED', 'Current site origin is not opted in or protocol is not HTTP(S)', false, {
-            origin: senderRawUrl || ''
-          });
-        }
-
-        // 3. Consent check: tab override > site enabled > default OFF
-        let sites, tabOverrides;
-        try {
-          sites = await getStoredSites();
-          tabOverrides = await getStoredTabOverrides();
-        } catch (err) {
-          return createTypedError('CONSENT_STATE_UNAVAILABLE', 'Consent state unavailable', false, {
-            tabId: sender.tab.id,
-            reason: err && err.message ? String(err.message) : 'Storage read error'
-          });
-        }
-
-        const siteEnabled = Boolean(sites[origin]);
-        const tabOverride = tabOverrides[String(sender.tab.id)] || null;
-
-        let effective;
-        try {
-          effective = getEffectivePolicy({ tabOverride, siteEnabled });
-        } catch (err) {
-          return createTypedError('CONSENT_STATE_UNAVAILABLE', 'Consent state unavailable', false, {
-            tabId: sender.tab.id,
-            reason: err && err.message ? String(err.message) : 'Policy evaluation error'
-          });
-        }
-
-        if (effective !== 'on') {
-          return createTypedError('OPT_IN_REQUIRED', 'Translation is disabled (tab explicit OFF, site OFF, or default OFF)', false, {
-            tabId: sender.tab.id,
-            origin,
-            scope: tabOverride ? 'tab' : 'site',
-            effectiveConsent: 'off'
-          });
-        }
-
-        // 4. Permission check before translation
-        const hasPerm = await permissionContains(origin);
-        if (!hasPerm) {
-          return createTypedError('PERMISSION_REQUIRED', 'Host permission not granted for site origin', false, {
-            origin,
-            permissionType: 'host'
-          });
-        }
-
-        // Validate batch items before admission / cache lookup (zero rate/slot cost)
-        const rawItems = message.payload?.items;
-        if (!Array.isArray(rawItems) || rawItems.length === 0) {
-          return createTypedError('INVALID_SCHEMA', 'Batch items must be a non-empty array', false, {
-            schemaErrors: ['items must be a non-empty array']
-          });
-        }
-
-        // 5. Cache lookup on primary model (after consent & permission, BEFORE rate admission)
-        // NOTE: payload.model wins — content sends the resolved effective model
-        // (per-site override, else global). Stored model is only the default.
-        // (Same rule as the fallback-chain primary leg in executeBatchTranslation.)
-        const payloadModel = (message.payload && typeof message.payload.model === 'string' && message.payload.model.trim())
-          ? message.payload.model.trim()
-          : null;
-        const primaryModel = payloadModel || storedSettings.model || DEFAULT_MODEL;
-        const cacheContext = {
-          baseURL: storedSettings.baseURL || '',
-          model: primaryModel,
-          sourceLanguage: message.payload?.sourceLanguage || storedSettings.sourceLanguage || 'auto',
-          targetLanguage: message.payload?.targetLanguage || storedSettings.targetLanguage || 'vi',
-          promptVersion: PROMPT_VERSION
-        };
-
-        const items = message.payload?.items || [];
-        const hits = [];
-        let misses = [];
-
-        for (let i = 0; i < items.length; i++) {
-          const it = items[i];
-          const normText = normalizeSourceText(it?.text);
-          const key = cacheKey(it, cacheContext);
-          const cachedText = translationCache.get(key, normText);
-          if (cachedText !== undefined) {
-            hits.push({
-              index: i,
-              result: {
-                id: it.id,
-                revision: it.revision,
-                text: cachedText
-              }
-            });
-          } else {
-            misses.push({
-              index: i,
-              item: it,
-              key
-            });
-          }
-        }
-
-        misses = await checkL2CacheForMisses({
-          remainingMisses: misses,
-          currentHits: hits,
-          storedSettings,
+        return await handleTranslateBatchAction({
+          message,
+          sender,
+          getConfigRevision: () => configRevision,
+          ensureStorageAccess,
+          getStoredSettings,
+          checkDataConsentAccepted,
+          getStoredSites,
+          getStoredTabOverrides,
+          permissionContains,
+          translationCache,
+          checkL2CacheForMisses,
           isL2MemoryOnly,
           isL2Clearing,
           getL2Epoch,
-          chromeStorageLocal: typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local ? chrome.storage.local : null,
-          L2_CACHE_KEY,
-          L2_CACHE_TTL_MS,
-          normalizeSourceText,
-          hashText,
-          translationCache
-        });
-
-        // Fast path: full cache hit bypasses rate admission & provider calls completely
-        if (misses.length === 0) {
-          if (batchConfigRevision !== configRevision) {
-            return {
-              ...createTypedError(
-                'ABORTED',
-                'Translation batch discarded due to configuration change',
-                false,
-                { batchConfigRevision, currentConfigRevision: configRevision }
-              ),
-              configRevision: batchConfigRevision,
-              currentConfigRevision: configRevision
-            };
-          }
-          return {
-            results: hits.map((h) => h.result),
-            requestedModel: primaryModel,
-            actualModel: primaryModel,
-            fallbackIndex: 0,
-            actualBaseURLHost: extractHost(storedSettings.baseURL || ''),
-            configRevision: batchConfigRevision,
-            currentConfigRevision: configRevision
-          };
-        }
-
-        // 6. Calculate cost on MISSES only (Unicode code points)
-        const totalCodePoints = misses.reduce((sum, m) => sum + countCodePoints(m.item?.text), 0);
-        const cost = { batches: 1, codePoints: totalCodePoints };
-
-        const reqEpoch = typeof message.epoch === 'number' ? message.epoch : (tabEpochs.get(sender.tab.id) || 0);
-        if (!tabEpochs.has(sender.tab.id) || reqEpoch > tabEpochs.get(sender.tab.id)) {
-          tabEpochs.set(sender.tab.id, reqEpoch);
-        }
-
-        // 7. Admission check inside mutex (throws typed RATE_STATE_UNAVAILABLE on storage failure)
-        const admission = await checkAdmission(sender.tab.id, origin, cost);
-
-        if (!admission.allowed) {
-          const tabId = sender.tab.id;
-          let queue = tabQueues.get(tabId);
-          if (!queue) {
-            queue = [];
-            tabQueues.set(tabId, queue);
-          }
-
-          if (queue.length >= getMaxQueue()) {
-            return admission.rateLimitedError;
-          }
-
-          // Enqueue and defer response
-          return new Promise((resolve, reject) => {
-            const entry = {
-              id: 'req_' + Math.random().toString(36).slice(2),
-              tabId,
-              tabUrl: senderRawUrl,
-              origin,
-              epoch: reqEpoch,
-              configRevision: batchConfigRevision,
-              scope: admission.scope,
-              retryAt: Date.now() + admission.retryAfterMs,
-              cost,
-              payload: message.payload,
-              misses,
-              hits,
-              sender,
-              resolve,
-              reject,
-              timer: null,
-              attempts: 0
-            };
-            queue.push(entry);
-            scheduleQueueEntry(entry, admission.retryAfterMs);
-          });
-        }
-
-        // 8. Dispatch batch under semaphore concurrency limit 2
-        return await executeBatchTranslation({
-          payload: message.payload || {},
-          misses,
-          hits,
-          batchConfigRevision,
-          tabId: sender.tab.id,
-          epoch: reqEpoch,
-          origin
+          tabEpochs,
+          tabQueues,
+          getMaxQueue,
+          checkAdmission,
+          scheduleQueueEntry,
+          executeBatchTranslation
         });
       }
 
@@ -1345,7 +1147,6 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
         // favoritesHint = 'no_favorites_show_all'
         return await handleWidgetGetStateAction({
           sender,
-          message,
           ensureStorageAccess,
           getStoredSettings,
           getStoredApiKey,
@@ -1354,7 +1155,7 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
           checkDataConsentAccepted,
           permissionContains,
           resolveEffectiveSiteConfig,
-          listModels,
+          DEFAULT_MODEL,
           normalizeBaseURLKey
         });
       }
@@ -1366,12 +1167,14 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
           ensureStorageAccess,
           getStoredSites,
           getStoredTabOverrides,
+          updateTabOverrides,
           permissionContains,
           activeBatchControllers,
           tabQueues,
           getStoredSettings,
           getStoredApiKey,
           resolveEffectiveSiteConfig,
+          checkDataConsentAccepted,
           pushWidgetStateChanged
         });
       }
@@ -1430,6 +1233,11 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
       }
 
       case 'RECORD_ERROR_LOG': {
+        if (!isTopFrameOrPrivilegedSender(sender)) {
+          return createTypedError('PERMISSION_REQUIRED', 'RECORD_ERROR_LOG requires top frame or extension UI sender', false, {
+            permissionType: 'host'
+          });
+        }
         const err = message.error || { code: 'UNKNOWN', message: 'Unknown error' };
         const entry = await recordErrorLog(err, {
           model: message.model || '',
@@ -1440,6 +1248,11 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
       }
 
       case 'WATCHDOG_RECONCILE': {
+        if (!isTopFrameOrPrivilegedSender(sender)) {
+          return createTypedError('PERMISSION_REQUIRED', 'WATCHDOG_RECONCILE requires top frame or extension UI sender', false, {
+            permissionType: 'host'
+          });
+        }
         const result = reconcileWatchdog(message.payload || {});
         if (result.logEntry) {
           await recordErrorLog(result.logEntry, {

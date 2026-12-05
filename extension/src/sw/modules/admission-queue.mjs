@@ -18,8 +18,7 @@ export function createAdmissionManager({
   ensureStorageAccess,
   permissionContains,
   executeBatchTranslation,
-  translateBatch,
-  pushTranslateProgress
+  getConfigRevision
 }) {
   let admissionChain = Promise.resolve();
 
@@ -134,18 +133,22 @@ export function createAdmissionManager({
       }
 
       const targetId = scope === 'tab' ? String(tabId) : origin;
+      const reqAmount = metric === 'batches' ? (cost?.batches ?? 1) : (cost?.codePoints ?? 0);
+      const impossible = reqAmount > limit;
+      const effectiveRetryAfterMs = impossible ? 0 : retryAfterMs;
       const rateLimitedError = createTypedError(
         'RATE_LIMITED',
         `Local 60s sliding window quota exceeded for ${scope}`,
-        false,
-        { scope, targetId, limit, used, retryAfterMs, metric }
+        !impossible,
+        { scope, targetId, limit, used, retryAfterMs: effectiveRetryAfterMs, metric, impossible }
       );
 
       return {
         allowed: false,
         rateLimitedError,
-        retryAfterMs,
-        scope
+        retryAfterMs: effectiveRetryAfterMs,
+        scope,
+        impossible
       };
     });
   }
@@ -183,6 +186,26 @@ export function createAdmissionManager({
 
       try {
         await ensureStorageAccess();
+
+        if (
+          typeof getConfigRevision === 'function' &&
+          entry.configRevision !== undefined &&
+          entry.configRevision !== getConfigRevision()
+        ) {
+          removeEntryFromQueue(entry);
+          const curRev = getConfigRevision();
+          entry.resolve({
+            ...createTypedError(
+              'ABORTED',
+              'Translation batch discarded due to configuration change',
+              false,
+              { batchConfigRevision: entry.configRevision, currentConfigRevision: curRev }
+            ),
+            configRevision: entry.configRevision,
+            currentConfigRevision: curRev
+          });
+          return;
+        }
 
         // Navigation & tab existence check before consent & admission
         const tabInfo = await resolveTabPolicy(entry.tabId);
@@ -274,25 +297,20 @@ export function createAdmissionManager({
         const admission = await checkAdmission(entry.tabId, entry.origin, entry.cost);
         if (admission.allowed) {
           removeEntryFromQueue(entry);
-          const result = entry.misses
-            ? await executeBatchTranslation({
-                payload: entry.payload,
-                misses: entry.misses,
-                hits: entry.hits,
-                batchConfigRevision: entry.configRevision,
-                tabId: entry.tabId,
-                epoch: entry.epoch,
-                origin: entry.origin
-              })
-            : await translateBatch({
-              ...(entry.payload || {}),
-              onProgress: (item) => pushTranslateProgress(entry.tabId, entry.epoch, item)
-            });
+          const result = await executeBatchTranslation({
+            payload: entry.payload,
+            misses: entry.misses,
+            hits: entry.hits,
+            batchConfigRevision: entry.configRevision,
+            tabId: entry.tabId,
+            epoch: entry.epoch,
+            origin: entry.origin
+          });
           entry.resolve(result);
           return;
         }
 
-        if (entry.attempts >= 3) {
+        if (admission.impossible || entry.attempts >= 3) {
           removeEntryFromQueue(entry);
           entry.resolve(admission.rateLimitedError);
           return;

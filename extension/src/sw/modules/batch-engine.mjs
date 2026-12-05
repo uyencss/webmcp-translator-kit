@@ -1,6 +1,8 @@
 // WebMCP Translator Kit — Background Module: Batch Translation Engine
 // Encapsulates the complete batch execution loop, fallback cascade, cache lookups, and error logging.
 
+import { DEFAULT_MODEL as SETTINGS_DEFAULT_MODEL } from '../../settings.mjs';
+
 export function createBatchEngine({
   getProviderSemaphore,
   activeBatchControllers,
@@ -11,7 +13,7 @@ export function createBatchEngine({
   getStoredSettings,
   getStoredApiKey,
   resolveFallbackChain,
-  DEFAULT_MODEL = 'ag/gemini-3.1-pro-low',
+  DEFAULT_MODEL = SETTINGS_DEFAULT_MODEL,
   resolveFallbackPlan,
   recordErrorLog,
   resolveAttemptCache,
@@ -42,7 +44,6 @@ export function createBatchEngine({
     epoch = undefined,
     origin = null
   }) {
-    const currentConfigRevision = typeof getConfigRevision === 'function' ? getConfigRevision() : 0;
     const forwardProgress = (item) => pushTranslateProgress(tabId, epoch, item);
     const requestId = payload.requestId || ('req_' + Math.random().toString(36).slice(2));
     let controller = null;
@@ -128,7 +129,8 @@ export function createBatchEngine({
     let actualModel = null;
     let actualBaseURL = chain[0]?.baseURL || storedSettings.baseURL || '';
     let fallbackIndex = 0;
-    let fallbackConsumed = Boolean(payload?.fallbackConsumed);
+    const incomingFallbackConsumed = Boolean(payload?.fallbackConsumed);
+    let fallbackConsumed = incomingFallbackConsumed;
     let lastAttemptedModel = requestedModel;
     const newlyTranslatedItems = [];
 
@@ -250,7 +252,9 @@ export function createBatchEngine({
 
         // Handle attempt failure
         finalProviderRes = attemptRes;
-        const plan = resolveFallbackPlan(attemptRes, chain, attemptIndex, { fallbackConsumed });
+        const plan = resolveFallbackPlan(attemptRes, chain, attemptIndex, {
+          fallbackConsumed: incomingFallbackConsumed
+        });
         if (!plan.shouldFallback) {
           break;
         }
@@ -306,15 +310,18 @@ export function createBatchEngine({
         finalProviderRes.error.details.model = finalModel;
         finalProviderRes.error.details.lastAttemptedModel = finalModel;
       }
-      await recordErrorLog(finalProviderRes.error, {
-        model: finalModel,
-        tabId,
-        isTerminal: true
-      });
+      if (finalProviderRes.error.code !== 'ABORTED') {
+        await recordErrorLog(finalProviderRes.error, {
+          model: finalModel,
+          tabId,
+          isTerminal: true
+        });
+      }
       return finalProviderRes;
     }
 
-    // If configuration revision changed while batch was in-flight, do NOT cache and abort
+    // Re-read currentConfigRevision AFTER async provider work to detect in-flight config changes
+    const currentConfigRevision = typeof getConfigRevision === 'function' ? getConfigRevision() : batchConfigRevision;
     if (batchConfigRevision !== currentConfigRevision) {
       return {
         ...createTypedError(

@@ -248,13 +248,32 @@ test('Case 5: Caps enforcement (items, requestBytes, responseBytes)', async () =
     assert.equal(errBytes.error?.details?.limit, 24576);
     assert.equal(errBytes.error?.details?.actual, 25000);
 
-    // 3. Response bytes cap: provider returns > 65536 bytes
-    fake.setMode('oversized');
+    // 3. Response bytes cap: provider returns > 262144 bytes (256 KiB)
+    const oversizedPayload = 'A'.repeat(270000);
+    const oversizedRouter = createDirect9Router({
+      baseURL,
+      apiKey: 'test-key',
+      model: 'ag/gemini-3.1-pro-low',
+      ...fastOptions,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        headers: {
+          get: (h) => {
+            if (/^content-type$/i.test(h)) return 'application/json';
+            if (/^content-length$/i.test(h)) return String(oversizedPayload.length);
+            return null;
+          }
+        },
+        text: async () => oversizedPayload
+      })
+    });
     const normalItems = [{ id: 'item-1', revision: 0, text: 'test' }];
-    const errResp = await router.translateBatch({ items: normalItems });
+    const errResp = await oversizedRouter.translateBatch({ items: normalItems });
     assert.equal(errResp.error?.code, 'CAP_EXCEEDED');
     assert.equal(errResp.error?.details?.capType, 'responseBytes');
-    assert.equal(errResp.error?.details?.limit, 65536);
+    assert.equal(errResp.error?.details?.limit, 262144);
   } finally {
     await fake.stop();
   }

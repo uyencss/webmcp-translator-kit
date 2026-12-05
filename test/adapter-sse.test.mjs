@@ -235,8 +235,128 @@ test('SSE: reasoning-only chunk không thành results', async () => {
 
 test('SSE: HTTP 401 keeps typed error path', async () => {
   const { fetchImpl } = stubFetch({ status: 401, contentType: 'application/json', byteSlices: ['{"error":{}}'] });
-  const router = createDirect9Router({ baseURL: 'http://127.0.0.1:9/v1', apiKey: 'bad', model: 'ag/gemini-3.1-pro-low', fetchImpl, ...fastOptions });
+  const router = createDirect9Router({ baseURL: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'ag/gemini-3.1-pro-low', fetchImpl, ...fastOptions });
   const result = await router.translateBatch({ items: ITEMS, sourceLanguage: 'auto', targetLanguage: 'vi', model: 'ag/gemini-3.1-pro-low' });
   assert.ok(result.error);
   assert.equal(result.error.code, 'HTTP_401');
+});
+
+test('SSE: >100 KiB raw SSE wire bytes across many tiny chunks with small content PASSES', async () => {
+  const manyItems = Array.from({ length: 24 }, (_, idx) => ({
+    id: `N${idx}`,
+    revision: 0,
+    text: `Đoạn văn bản tiếng Việt đã được dịch đầy đủ số ${idx} với nội dung tự nhiên.`
+  }));
+  const fullJson = JSON.stringify({ results: manyItems });
+  // Split into 2-char token chunks so each SSE frame adds ~180 B wire overhead (>150 KiB wire total!)
+  const frames = [];
+  for (let i = 0; i < 40; i++) {
+    frames.push(sseChunk({
+      id: 'chatcmpl-reasoning',
+      object: 'chat.completion.chunk',
+      model: 'opencode-go/hy4-flash',
+      choices: [{ index: 0, delta: { reasoning_content: 'thinking step '.repeat(15) }, finish_reason: null }]
+    }));
+  }
+  for (let i = 0; i < fullJson.length; i += 2) {
+    frames.push(sseContentFrame(fullJson.slice(i, i + 2)));
+  }
+  frames.push('data: [DONE]\n\n');
+  const wireBytes = frames.reduce((acc, f) => acc + new TextEncoder().encode(f).length, 0);
+  assert.ok(wireBytes > 120000, `Expected >120 KiB raw SSE wire bytes, got ${wireBytes}`);
+
+  const { fetchImpl } = stubFetch({ byteSlices: frames });
+  const router = createDirect9Router({ baseURL: 'http://127.0.0.1:8421/v1', apiKey: 'k', model: 'opencode-go/hy4-flash', fetchImpl, ...fastOptions });
+  const progress = [];
+  const res = await router.translateBatch({
+    items: manyItems,
+    sourceLanguage: 'zh',
+    targetLanguage: 'vi',
+    model: 'opencode-go/hy4-flash',
+    onProgress: (it) => progress.push(it)
+  });
+  assert.ok(!res.error, `Expected SSE success past 64KiB wire framing, got ${JSON.stringify(res.error)}`);
+  assert.equal(res.results.length, manyItems.length);
+  assert.equal(progress.length, manyItems.length);
+});
+
+test('SSE: decoded content exceeding maxResponseBytes returns CAP_EXCEEDED (responseBytes)', async () => {
+  const bigContent = JSON.stringify({ results: [{ id: 'T1', revision: 0, text: 'X'.repeat(2500) }] });
+  const { fetchImpl } = stubFetch({ byteSlices: [sseContentFrame(bigContent), 'data: [DONE]\n\n'] });
+  const router = createDirect9Router({
+    baseURL: 'http://127.0.0.1:8421/v1',
+    apiKey: 'k',
+    model: 'opencode-go/hy4-flash',
+    batch: { maxResponseBytes: 1024, maxSseWireBytes: 100000 },
+    fetchImpl,
+    ...fastOptions
+  });
+  const res = await router.translateBatch({
+    items: [ITEMS[0]],
+    sourceLanguage: 'en',
+    targetLanguage: 'vi',
+    model: 'opencode-go/hy4-flash'
+  });
+  assert.equal(res.error?.code, 'CAP_EXCEEDED');
+  assert.equal(res.error?.details?.capType, 'responseBytes');
+  assert.equal(res.error?.details?.limit, 1024);
+  assert.ok(res.error?.details?.actual > 1024);
+});
+
+test('SSE: raw wire stream exceeding maxSseWireBytes returns CAP_EXCEEDED (responseBytes)', async () => {
+  // Reasoning frames alone push raw SSE wire bytes past custom 4096-byte wire cap while content is 0 bytes
+  const reasoningFrame = sseChunk({
+    id: 'c-wire',
+    object: 'chat.completion.chunk',
+    choices: [{ index: 0, delta: { reasoning_content: 'R'.repeat(1500) }, finish_reason: null }]
+  });
+  const { fetchImpl } = stubFetch({ byteSlices: [reasoningFrame, reasoningFrame, reasoningFrame, reasoningFrame] });
+  const router = createDirect9Router({
+    baseURL: 'http://127.0.0.1:8421/v1',
+    apiKey: 'k',
+    model: 'opencode-go/hy4-flash',
+    batch: { maxResponseBytes: 262144, maxSseWireBytes: 4096 },
+    fetchImpl,
+    ...fastOptions
+  });
+  const res = await router.translateBatch({
+    items: [ITEMS[0]],
+    sourceLanguage: 'en',
+    targetLanguage: 'vi',
+    model: 'opencode-go/hy4-flash'
+  });
+  assert.equal(res.error?.code, 'CAP_EXCEEDED');
+  assert.equal(res.error?.details?.capType, 'responseBytes');
+  assert.equal(res.error?.details?.limit, 4096);
+  assert.ok(res.error?.details?.actual > 4096);
+});
+
+test('SSE: final data line without trailing newline is preserved & onProgress validates (id, revision)', async () => {
+  // Final SSE line deliberately lacks trailing \n, plus includes an unrequested/wrong-rev item before valid items
+  const body =
+    `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: '{"results":[' + JSON.stringify({ id: 'BOGUS', revision: 0, text: 'bad' }) + ',' + JSON.stringify({ id: 'T1', revision: 99, text: 'wrong-rev' }) + ',' } }] })}\n` +
+    `data: ${JSON.stringify({ id: 'c2', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { content: JSON.stringify(ITEMS[0]) + ',' + JSON.stringify(ITEMS[1]) + '],"meta":{"ok":true}}' } }] })}`;
+  const { fetchImpl } = stubFetch({ byteSlices: [body] });
+  const router = createDirect9Router({ baseURL: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'ag/x', fetchImpl, ...fastOptions });
+  const progress = [];
+  const res = await router.translateBatch({
+    items: ITEMS,
+    sourceLanguage: 'auto',
+    targetLanguage: 'vi',
+    model: 'ag/x',
+    onProgress: (it) => progress.push(it)
+  });
+  // Only valid matching (id, revision) items should be forwarded via onProgress
+  assert.deepEqual(progress.map((p) => `${p.id}:${p.revision}`), ['T1:0', 'T2:0']);
+  // Final response has extra items so bijection rejects, which proves final line without \n was parsed
+  assert.equal(res.error?.code, 'INVALID_SCHEMA');
+});
+
+test('SSE: final data line without trailing newline succeeds cleanly for valid batch', async () => {
+  const noNewline = `data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', model: 'ag/x', choices: [{ index: 0, delta: { content: JSON.stringify({ results: ITEMS }) + ' ' }, finish_reason: 'stop' }] })}`;
+  const { fetchImpl } = stubFetch({ byteSlices: [noNewline] });
+  const router = createDirect9Router({ baseURL: 'http://127.0.0.1:9/v1', apiKey: 'k', model: 'ag/x', fetchImpl, ...fastOptions });
+  const res = await router.translateBatch({ items: ITEMS, sourceLanguage: 'auto', targetLanguage: 'vi', model: 'ag/x' });
+  assert.ok(!res.error, `Expected success on final line without newline, got ${JSON.stringify(res.error)}`);
+  assert.equal(res.results.length, 2);
 });

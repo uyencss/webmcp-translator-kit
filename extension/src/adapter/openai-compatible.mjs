@@ -137,18 +137,109 @@ export function createOpenAICompatibleAdapter(config = {}) {
   const batchConfig = {
     maxItems: 64,
     maxSourceBytesUtf8: 24576,
-    maxResponseBytes: 65536,
+    maxResponseBytes: 262144,
     ...(config.batch || {})
   };
+  const maxSseWireBytes = (Number.isFinite(batchConfig.maxSseWireBytes) && batchConfig.maxSseWireBytes > 0)
+    ? batchConfig.maxSseWireBytes
+    : Math.max(batchConfig.maxResponseBytes * 16, 4 * 1024 * 1024);
+  const MAX_LIST_MODELS_BYTES = 2 * 1024 * 1024;
+  const MAX_ERROR_BODY_BYTES = 4096;
 
   const now = config.now || Date.now;
   const sleep = config.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const random = config.random || Math.random;
 
-  function delayWithJitter(baseMs, jitterRatio) {
+  function sleepAbortable(ms, abortSignal) {
+    const delay = Math.max(0, ms);
+    if (!abortSignal) return sleep(delay);
+    if (abortSignal.aborted) return Promise.resolve();
+    if (config.sleep) {
+      return new Promise((resolve) => {
+        const onAbort = () => resolve();
+        abortSignal.addEventListener('abort', onAbort, { once: true });
+        Promise.resolve(sleep(delay)).then(() => {
+          abortSignal.removeEventListener('abort', onAbort);
+          resolve();
+        });
+      });
+    }
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        abortSignal.removeEventListener('abort', onAbort);
+        resolve();
+      }, delay);
+      abortSignal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  function delayWithJitter(baseMs, jitterRatio, abortSignal) {
     const jitter = (random() * 2 - 1) * jitterRatio; // [-jitterRatio, +jitterRatio]
     const delay = Math.round(baseMs * (1 + jitter));
-    return sleep(Math.max(0, delay));
+    return sleepAbortable(Math.max(0, delay), abortSignal);
+  }
+
+  function parseRetryAfterMs(headerVal) {
+    if (!headerVal) return 1000;
+    const raw = String(headerVal).trim();
+    if (/^-?\d+$/.test(raw)) {
+      return Math.max(0, parseInt(raw, 10) * 1000);
+    }
+    const parsedDate = Date.parse(raw);
+    if (!Number.isNaN(parsedDate)) {
+      return Math.max(0, parsedDate - now());
+    }
+    const fallbackSec = parseInt(raw, 10);
+    if (!Number.isNaN(fallbackSec)) {
+      return Math.max(0, fallbackSec * 1000);
+    }
+    return 1000;
+  }
+
+  async function readBoundedErrorBody(resp, abortSignal) {
+    try {
+      if (resp.body && typeof resp.body.getReader === 'function') {
+        const reader = resp.body.getReader();
+        const chunks = [];
+        let total = 0;
+        const onAbort = () => { try { reader.cancel(); } catch {} };
+        if (abortSignal) {
+          if (abortSignal.aborted) onAbort();
+          else abortSignal.addEventListener('abort', onAbort, { once: true });
+        }
+        try {
+          while (total < MAX_ERROR_BODY_BYTES) {
+            const { done, value } = await reader.read();
+            if (done || !value) break;
+            const remain = MAX_ERROR_BODY_BYTES - total;
+            chunks.push(value.length > remain ? value.subarray(0, remain) : value);
+            total += Math.min(value.length, remain);
+            if (total >= MAX_ERROR_BODY_BYTES) {
+              try { await reader.cancel(); } catch {}
+              break;
+            }
+          }
+        } finally {
+          if (abortSignal) abortSignal.removeEventListener('abort', onAbort);
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) {
+          merged.set(c, offset);
+          offset += c.length;
+        }
+        return new TextDecoder().decode(merged).trim().slice(0, 500);
+      }
+      if (resp.text && typeof resp.text === 'function') {
+        const text = await resp.text();
+        if (text && typeof text === 'string') return text.trim().slice(0, 500);
+      }
+    } catch {}
+    return '';
   }
 
   function getBaseURL() {
@@ -267,18 +358,27 @@ export function createOpenAICompatibleAdapter(config = {}) {
           controller.signal.addEventListener('abort', onStreamAbort, { once: true });
         }
         const chunks = [];
+        let totalLen = 0;
         try {
           while (true) {
             if (controller.signal.aborted) throw new DOMException('The operation was aborted', 'AbortError');
             const { done, value } = await reader.read();
             if (controller.signal.aborted) throw new DOMException('The operation was aborted', 'AbortError');
             if (done) break;
+            totalLen += value.length;
+            if (totalLen > MAX_LIST_MODELS_BYTES) {
+              try { controller.abort(); } catch {}
+              return createTypedError('CAP_EXCEEDED', `listModels response exceeded limit of ${MAX_LIST_MODELS_BYTES} bytes`, false, {
+                capType: 'responseBytes',
+                limit: MAX_LIST_MODELS_BYTES,
+                actual: totalLen
+              });
+            }
             chunks.push(value);
           }
         } finally {
           controller.signal.removeEventListener('abort', onStreamAbort);
         }
-        let totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
         const merged = new Uint8Array(totalLen);
         let offset = 0;
         for (const chunk of chunks) {
@@ -343,7 +443,7 @@ export function createOpenAICompatibleAdapter(config = {}) {
 
       return { models };
     } catch (err) {
-      if (timeoutTriggered || controller.signal.aborted || err.name === 'AbortError' || err.name === 'TimeoutError') {
+      if (timeoutTriggered || controller.signal.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError') {
         return createTypedError('TIMEOUT', `listModels timed out after ${listModelsTimeoutMs}ms`, false, {
           timeoutMs: listModelsTimeoutMs
         });
@@ -417,11 +517,13 @@ export function createOpenAICompatibleAdapter(config = {}) {
       });
     }
 
+    const abortedErr = () => createTypedError('ABORTED', 'Operation aborted by caller', false, {
+      reason: signal?.reason ? String(signal.reason) : 'Caller aborted'
+    });
+
     // 3. Check caller signal before dispatch
     if (signal?.aborted) {
-      return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-        reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-      });
+      return abortedErr();
     }
 
     const batchStart = now();
@@ -462,9 +564,7 @@ export function createOpenAICompatibleAdapter(config = {}) {
 
       while (true) {
         if (signal?.aborted) {
-          return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-            reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-          });
+          return abortedErr();
         }
 
         const internalController = new AbortController();
@@ -508,9 +608,7 @@ export function createOpenAICompatibleAdapter(config = {}) {
           }
 
           if (signal?.aborted || callerAborted) {
-            return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-              reason: signal?.reason ? String(signal.reason) : 'Caller aborted'
-            });
+            return abortedErr();
           }
 
           // Check HTTP error status
@@ -520,22 +618,17 @@ export function createOpenAICompatibleAdapter(config = {}) {
 
             let body = '';
             let providerMessage = '';
-            try {
-              if (resp.text && typeof resp.text === 'function') {
-                const text = await resp.text();
-                if (text && typeof text === 'string') {
-                  body = text.trim().slice(0, 500);
-                  try {
-                    const parsed = JSON.parse(body);
-                    if (parsed?.error?.message && typeof parsed.error.message === 'string') {
-                      providerMessage = parsed.error.message;
-                    } else if (parsed?.message && typeof parsed.message === 'string') {
-                      providerMessage = parsed.message;
-                    }
-                  } catch {}
+            body = await readBoundedErrorBody(resp, internalController.signal);
+            if (body) {
+              try {
+                const parsed = JSON.parse(body);
+                if (parsed?.error?.message && typeof parsed.error.message === 'string') {
+                  providerMessage = parsed.error.message;
+                } else if (parsed?.message && typeof parsed.message === 'string') {
+                  providerMessage = parsed.message;
                 }
-              }
-            } catch {}
+              } catch {}
+            }
 
             const detailSuffix = providerMessage ? ` (${providerMessage})` : '';
 
@@ -570,13 +663,7 @@ export function createOpenAICompatibleAdapter(config = {}) {
                   ? resp.headers.get('Retry-After')
                   : resp.headers['retry-after'] || resp.headers['Retry-After'];
               }
-              let retryAfterMs = 1000;
-              if (retryAfterHeader) {
-                const parsedSeconds = parseInt(retryAfterHeader, 10);
-                if (!Number.isNaN(parsedSeconds)) {
-                  retryAfterMs = parsedSeconds * 1000;
-                }
-              }
+              const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
 
               if (retryAfterMs > 10000) {
                 const err = createTypedError('HTTP_429', 'Remote rate limit Retry-After exceeds 10,000ms', false, {
@@ -597,12 +684,9 @@ export function createOpenAICompatibleAdapter(config = {}) {
 
               if (networkRetries < getMaxRetries()) {
                 networkRetries++;
-                await sleep(Math.min(retryAfterMs, 10000));
-                if (signal?.aborted) {
-                  return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-                    reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-                  });
-                }
+                clearTimeout(timeoutId);
+                await sleepAbortable(Math.min(retryAfterMs, 10000), signal);
+                if (signal?.aborted) return abortedErr();
                 continue;
               }
               return lastErrorResult;
@@ -619,12 +703,9 @@ export function createOpenAICompatibleAdapter(config = {}) {
 
               if (timeoutRetries < maxTimeoutRetries) {
                 timeoutRetries++;
-                await delayWithJitter(retryTimeoutDelayMs, retryJitterRatio);
-                if (signal?.aborted) {
-                  return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-                    reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-                  });
-                }
+                clearTimeout(timeoutId);
+                await delayWithJitter(retryTimeoutDelayMs, retryJitterRatio, signal);
+                if (signal?.aborted) return abortedErr();
                 continue;
               }
               return lastErrorResult;
@@ -637,13 +718,10 @@ export function createOpenAICompatibleAdapter(config = {}) {
 
               if (networkRetries < getMaxRetries()) {
                 networkRetries++;
+                clearTimeout(timeoutId);
                 const baseDelay = networkRetries === 1 ? retryInitialDelayMs : retryMaxDelayMs;
-                await delayWithJitter(baseDelay, retryJitterRatio);
-                if (signal?.aborted) {
-                  return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-                    reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-                  });
-                }
+                await delayWithJitter(baseDelay, retryJitterRatio, signal);
+                if (signal?.aborted) return abortedErr();
                 continue;
               }
               return lastErrorResult;
@@ -670,28 +748,7 @@ export function createOpenAICompatibleAdapter(config = {}) {
             return err;
           }
 
-          // Check Content-Length header if present
-          let contentLengthHeader = null;
-          if (resp.headers) {
-            contentLengthHeader = typeof resp.headers.get === 'function'
-              ? resp.headers.get('Content-Length')
-              : resp.headers['content-length'] || resp.headers['Content-Length'];
-          }
-          if (contentLengthHeader) {
-            const len = parseInt(contentLengthHeader, 10);
-            if (!Number.isNaN(len) && len > batchConfig.maxResponseBytes) {
-              const err = createTypedError('CAP_EXCEEDED', `Response Content-Length exceeds limit of ${batchConfig.maxResponseBytes}`, false, {
-                capType: 'responseBytes',
-                limit: batchConfig.maxResponseBytes,
-                actual: len
-              });
-              err.elapsedMs = now() - batchStart;
-              err.model = targetModel;
-              return err;
-            }
-          }
-
-          // Detect SSE transport (provider answers text/event-stream)
+          // Detect SSE transport BEFORE checking Content-Length so SSE wire framing uses wire cap
           let respContentType = '';
           try {
             respContentType = typeof resp.headers?.get === 'function'
@@ -701,8 +758,32 @@ export function createOpenAICompatibleAdapter(config = {}) {
           const isSseStream = /text\/event-stream/i.test(respContentType || '') &&
             resp.body && typeof resp.body.getReader === 'function';
 
+          // Check Content-Length header if present
+          let contentLengthHeader = null;
+          if (resp.headers) {
+            contentLengthHeader = typeof resp.headers.get === 'function'
+              ? resp.headers.get('Content-Length')
+              : resp.headers['content-length'] || resp.headers['Content-Length'];
+          }
+          if (contentLengthHeader) {
+            const len = parseInt(contentLengthHeader, 10);
+            const lengthCap = isSseStream ? maxSseWireBytes : batchConfig.maxResponseBytes;
+            if (!Number.isNaN(len) && len > lengthCap) {
+              const err = createTypedError('CAP_EXCEEDED', `Response Content-Length exceeds limit of ${lengthCap}`, false, {
+                capType: 'responseBytes',
+                limit: lengthCap,
+                actual: len
+              });
+              err.elapsedMs = now() - batchStart;
+              err.model = targetModel;
+              return err;
+            }
+          }
+
           async function readSseResults() {
             const parser = createIncrementalResultsParser();
+            const expectedRevById = new Map(batchItems.map((it) => [it.id, it.revision]));
+            const emittedProgressIds = new Set();
             const reader = resp.body.getReader();
             const onStreamAbort = () => {
               try { reader.cancel(internalController.signal.reason); } catch {}
@@ -717,22 +798,24 @@ export function createOpenAICompatibleAdapter(config = {}) {
             let rawContentBuf = '';
             let rawStreamBuf = '';
             let totalBytesReceived = 0;
+            let contentBytesReceived = 0;
+            let capHitError = null;
             let sseModel = null;
             let finishReason = null;
             let reasoningOnlyChunks = 0;
-            const capExceeded = (actual) => {
-              const err = createTypedError('CAP_EXCEEDED', `Response body exceeded limit of ${batchConfig.maxResponseBytes} bytes`, false, {
+            const capExceeded = (actual, limit, label = 'Response body') => {
+              const err = createTypedError('CAP_EXCEEDED', `${label} exceeded limit of ${limit} bytes`, false, {
                 capType: 'responseBytes',
-                limit: batchConfig.maxResponseBytes,
+                limit,
                 actual
               });
               err.elapsedMs = now() - batchStart;
               err.model = targetModel;
               return { errorResult: err };
             };
-            const flushSseLines = () => {
+            const flushSseLines = (isFinal = false) => {
               const parts = sseBuf.split('\n');
-              sseBuf = parts.pop();
+              sseBuf = isFinal ? '' : parts.pop();
               for (const line of parts) {
                 const t = line.trim();
                 if (!t.startsWith('data:')) continue;
@@ -762,8 +845,21 @@ export function createOpenAICompatibleAdapter(config = {}) {
                     : null;
 
                 if (typeof textContent === 'string' && textContent.length > 0) {
-                  rawContentBuf += textContent;
-                  for (const item of parser.push(textContent)) emitProgress(item);
+                  contentBytesReceived += countUtf8Bytes(textContent);
+                  if (contentBytesReceived > batchConfig.maxResponseBytes) {
+                    try { internalController.abort(); } catch {}
+                    capHitError = capExceeded(contentBytesReceived, batchConfig.maxResponseBytes, 'Response body');
+                    return;
+                  }
+                  if (rawContentBuf.length < 4096) {
+                    rawContentBuf += textContent.slice(0, 4096 - rawContentBuf.length);
+                  }
+                  for (const item of parser.push(textContent)) {
+                    if (expectedRevById.get(item.id) === item.revision && !emittedProgressIds.has(item.id)) {
+                      emittedProgressIds.add(item.id);
+                      emitProgress(item);
+                    }
+                  }
                 } else {
                   const hasReasoning = Boolean(
                     (typeof choice?.delta?.reasoning_content === 'string' && choice.delta.reasoning_content.length > 0) ||
@@ -792,14 +888,17 @@ export function createOpenAICompatibleAdapter(config = {}) {
                 }
                 if (done) break;
                 totalBytesReceived += value.length;
-                if (totalBytesReceived > batchConfig.maxResponseBytes) {
+                if (totalBytesReceived > maxSseWireBytes) {
                   try { internalController.abort(); } catch {}
-                  return capExceeded(totalBytesReceived);
+                  return capExceeded(totalBytesReceived, maxSseWireBytes, 'SSE wire stream');
                 }
                 const chunkStr = decoder.decode(value, { stream: true });
                 sseBuf += chunkStr;
-                rawStreamBuf += chunkStr;
-                flushSseLines();
+                if (rawStreamBuf.length < 2048) {
+                  rawStreamBuf += chunkStr.slice(0, 2048 - rawStreamBuf.length);
+                }
+                flushSseLines(false);
+                if (capHitError) return capHitError;
               }
             } finally {
               try { internalController.signal.removeEventListener('abort', onStreamAbort); } catch {}
@@ -807,12 +906,15 @@ export function createOpenAICompatibleAdapter(config = {}) {
             try {
               const finalStr = decoder.decode();
               sseBuf += finalStr;
-              rawStreamBuf += finalStr;
+              if (rawStreamBuf.length < 2048) {
+                rawStreamBuf += finalStr.slice(0, 2048 - rawStreamBuf.length);
+              }
             } catch {}
-            flushSseLines();
+            flushSseLines(true);
+            if (capHitError) return capHitError;
             const fin = parser.finish();
             if (fin.items.length === 0) {
-              const contentBytes = countUtf8Bytes(rawContentBuf);
+              const contentBytes = contentBytesReceived;
               const streamBytes = totalBytesReceived;
               const rawHead = contentBytes > 0 ? safeSliceHead(rawContentBuf, 300) : (streamBytes > 0 ? safeSliceHead(rawStreamBuf, 300) : '');
               const errJson = isErrorJson(rawHead) || isErrorJson(rawContentBuf) || isErrorJson(rawStreamBuf);
@@ -985,12 +1087,10 @@ export function createOpenAICompatibleAdapter(config = {}) {
           };
         } catch (err) {
           if (signal?.aborted || callerAborted) {
-            return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-              reason: signal?.reason ? String(signal.reason) : 'Caller aborted'
-            });
+            return abortedErr();
           }
 
-          if (timeoutTriggered || err.name === 'AbortError' || err.name === 'TimeoutError') {
+          if (timeoutTriggered || err?.name === 'AbortError' || err?.name === 'TimeoutError') {
             lastErrorResult = createTypedError('TIMEOUT', `Request timed out after ${timeoutMs}ms`, false, {
               timeoutMs
             });
@@ -999,12 +1099,9 @@ export function createOpenAICompatibleAdapter(config = {}) {
 
             if (timeoutRetries < maxTimeoutRetries) {
               timeoutRetries++;
-              await delayWithJitter(retryTimeoutDelayMs, retryJitterRatio);
-              if (signal?.aborted) {
-                return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-                  reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-                });
-              }
+              clearTimeout(timeoutId);
+              await delayWithJitter(retryTimeoutDelayMs, retryJitterRatio, signal);
+              if (signal?.aborted) return abortedErr();
               continue;
             }
             return lastErrorResult;
@@ -1018,13 +1115,10 @@ export function createOpenAICompatibleAdapter(config = {}) {
 
           if (networkRetries < getMaxRetries()) {
             networkRetries++;
+            clearTimeout(timeoutId);
             const baseDelay = networkRetries === 1 ? retryInitialDelayMs : retryMaxDelayMs;
-            await delayWithJitter(baseDelay, retryJitterRatio);
-            if (signal?.aborted) {
-              return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-                reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-              });
-            }
+            await delayWithJitter(baseDelay, retryJitterRatio, signal);
+            if (signal?.aborted) return abortedErr();
             continue;
           }
           return lastErrorResult;
@@ -1061,19 +1155,11 @@ export function createOpenAICompatibleAdapter(config = {}) {
     }
 
     async function executeBatchWithBisect(batchItems, depth = 0, isRetry = false) {
-      if (signal?.aborted) {
-        return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-          reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-        });
-      }
+      if (signal?.aborted) return abortedErr();
 
       const attempt = await executeSingleBatch(batchItems);
 
-      if (signal?.aborted || attempt?.error?.code === 'ABORTED') {
-        return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-          reason: signal?.reason ? String(signal.reason) : 'Caller aborted'
-        });
-      }
+      if (signal?.aborted || attempt?.error?.code === 'ABORTED') return abortedErr();
 
       if (!attempt.error && Array.isArray(attempt.results) && attempt.results.length > 0) {
         return attempt;
@@ -1089,17 +1175,9 @@ export function createOpenAICompatibleAdapter(config = {}) {
         if (isRetry) {
           return attempt;
         }
-        if (signal?.aborted) {
-          return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-            reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-          });
-        }
+        if (signal?.aborted) return abortedErr();
         const retryAttempt = await executeSingleBatch(batchItems);
-        if (signal?.aborted || retryAttempt?.error?.code === 'ABORTED') {
-          return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-            reason: signal?.reason ? String(signal.reason) : 'Caller aborted'
-          });
-        }
+        if (signal?.aborted || retryAttempt?.error?.code === 'ABORTED') return abortedErr();
         return retryAttempt;
       }
 
@@ -1108,25 +1186,22 @@ export function createOpenAICompatibleAdapter(config = {}) {
       const firstHalf = batchItems.slice(0, mid);
       const secondHalf = batchItems.slice(mid);
 
-      if (signal?.aborted) {
-        return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-          reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-        });
-      }
+      if (signal?.aborted) return abortedErr();
+
+      const FATAL_HALF_ERRORS = new Set([
+        'HTTP_401', 'HTTP_403', 'HTTP_404',
+        'INSECURE_ENDPOINT_BLOCKED', 'ENDPOINT_REDIRECT_UNSUPPORTED',
+        'MISSING_CONFIG', 'ABORTED'
+      ]);
 
       const firstRes = await executeBatchWithBisect(firstHalf, depth + 1, false);
-      if (signal?.aborted || firstRes?.error?.code === 'ABORTED') {
-        return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-          reason: signal?.reason ? String(signal.reason) : 'Caller aborted'
-        });
+      if (signal?.aborted || firstRes?.error?.code === 'ABORTED') return abortedErr();
+      if (firstRes?.error?.code && FATAL_HALF_ERRORS.has(firstRes.error.code)) {
+        return firstRes;
       }
 
       const secondRes = await executeBatchWithBisect(secondHalf, depth + 1, false);
-      if (signal?.aborted || secondRes?.error?.code === 'ABORTED') {
-        return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-          reason: signal?.reason ? String(signal.reason) : 'Caller aborted'
-        });
-      }
+      if (signal?.aborted || secondRes?.error?.code === 'ABORTED') return abortedErr();
 
       const combinedResults = [];
       if (!firstRes.error && Array.isArray(firstRes.results)) {
@@ -1141,11 +1216,18 @@ export function createOpenAICompatibleAdapter(config = {}) {
         return firstRes.error ? firstRes : (secondRes.error ? secondRes : attempt);
       }
 
+      const hasFatalHalfError = Boolean(
+        firstRes.skipMissingRetry ||
+        secondRes.skipMissingRetry ||
+        (secondRes?.error?.code && FATAL_HALF_ERRORS.has(secondRes.error.code))
+      );
+
       return {
         ok: true,
         results: combinedResults,
         sseOut: secondRes.sseOut || firstRes.sseOut,
-        responseJson: secondRes.responseJson || firstRes.responseJson
+        responseJson: secondRes.responseJson || firstRes.responseJson,
+        ...(hasFatalHalfError ? { skipMissingRetry: true } : {})
       };
     }
 
@@ -1261,29 +1343,17 @@ export function createOpenAICompatibleAdapter(config = {}) {
     }
 
     let retryAttempt = null;
-    // Internal retry EXACTLY ONCE for missing items if any
-    if (missingItems.length > 0) {
-      if (signal?.aborted) {
-        return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-          reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-        });
-      }
+    // Internal retry EXACTLY ONCE for missing items if any (skip if a bisect half hit a fatal/auth error)
+    if (missingItems.length > 0 && !firstAttempt.skipMissingRetry) {
+      if (signal?.aborted) return abortedErr();
 
       try {
         retryAttempt = await executeBatchWithBisect(missingItems, 0);
       } catch (e) {
-        if (signal?.aborted) {
-          return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-            reason: signal.reason ? String(signal.reason) : 'Caller aborted'
-          });
-        }
+        if (signal?.aborted) return abortedErr();
       }
 
-      if (signal?.aborted || retryAttempt?.error?.code === 'ABORTED') {
-        return createTypedError('ABORTED', 'Operation aborted by caller', false, {
-          reason: signal?.reason ? String(signal.reason) : 'Caller aborted'
-        });
-      }
+      if (signal?.aborted || retryAttempt?.error?.code === 'ABORTED') return abortedErr();
 
       if (retryAttempt && !retryAttempt.error && Array.isArray(retryAttempt.results)) {
         const retryMap = new Map();

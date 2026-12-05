@@ -10,11 +10,6 @@ export async function resolveActiveTab({
   btnTranslate,
   btnRestore,
   updateStatus,
-  toggleSiteConsent,
-  btnOverrideInherit,
-  btnOverrideOn,
-  btnOverrideOff,
-  siteOriginBadge,
   currentUiLocale,
   t
 }) {
@@ -39,11 +34,6 @@ export async function resolveActiveTab({
       if (btnTranslate) btnTranslate.disabled = true;
       if (btnRestore) btnRestore.disabled = true;
       if (typeof updateStatus === 'function') updateStatus('unsupported', t(currentUiLocale, 'status_unsupported_detail'));
-      if (toggleSiteConsent) toggleSiteConsent.disabled = true;
-      if (btnOverrideInherit) btnOverrideInherit.disabled = true;
-      if (btnOverrideOn) btnOverrideOn.disabled = true;
-      if (btnOverrideOff) btnOverrideOff.disabled = true;
-      if (siteOriginBadge) { siteOriginBadge.textContent = '--'; siteOriginBadge.classList.add('unsupported'); }
       return false;
     }
     return true;
@@ -60,6 +50,7 @@ export function evaluateActionReadinessHelper(restorableCount = 0, {
   selectModel,
   btnTranslate,
   btnRestore,
+  statusStrip,
   statusText,
   currentUiLocale,
   t,
@@ -125,7 +116,11 @@ export function evaluateActionReadinessHelper(restorableCount = 0, {
     if (typeof setTranslateBusy === 'function') setTranslateBusy(false);
   }
   if (btnRestore) btnRestore.disabled = restorableCount === 0;
-  if (statusText && (statusText.textContent === t(currentUiLocale, 'status_no_key') || statusText.textContent === t(currentUiLocale, 'status_loading'))) {
+  const curTitle = statusStrip ? statusStrip.title : '';
+  const wasReadinessError = curTitle === t(currentUiLocale, 'privacy_note_insecure')
+    || curTitle === t(currentUiLocale, 'err_select_valid_model')
+    || curTitle === t(currentUiLocale, 'err_data_consent_required');
+  if (statusText && (statusText.textContent === t(currentUiLocale, 'status_no_key') || statusText.textContent === t(currentUiLocale, 'status_loading') || wasReadinessError)) {
     if (typeof updateStatus === 'function') updateStatus('ready', t(currentUiLocale, 'status_ready_detail'));
   }
 }

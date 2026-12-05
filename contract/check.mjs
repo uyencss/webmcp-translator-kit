@@ -97,7 +97,7 @@ assert.strictEqual(defaults.provider.retryJitterRatio, 0.2, 'provider.retryJitte
 // Adjusted 2026-09-30 (receipt R-49): 32 -> 16 items, 16384 -> 12288 bytes to keep p95 latency under the provider timeout.
 assert.strictEqual(defaults.batch.maxItems, 64, 'batch.maxItems must be 64 (measured adjustment 2026-09-30 R-50)');
 assert.strictEqual(defaults.batch.maxSourceBytesUtf8, 24576, 'batch.maxSourceBytesUtf8 must be 24576 (measured adjustment 2026-09-30 R-50)');
-assert.strictEqual(defaults.batch.maxResponseBytes, 65536, 'batch.maxResponseBytes must be 65536');
+assert.strictEqual(defaults.batch.maxResponseBytes, 262144, 'batch.maxResponseBytes must be 262144 (256 KiB; measured adjustment 2026-12-05)');
 
 assert.strictEqual(defaults.rateLimits.windowSeconds, 60, 'rateLimits.windowSeconds must be 60');
 assert.strictEqual(defaults.rateLimits.tab.maxBatches, 4, 'rateLimits.tab.maxBatches must be 4');

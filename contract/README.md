@@ -32,7 +32,7 @@ The numeric parameters and behavioral limits recorded in `defaults.json` and `di
 
 1. **Initial Defaults (Phase P0 Freeze)**:
    - Provider HTTP timeout: `20000` ms (20 s).
-   - Batch bounds: maximum `32` items per batch, `16384` bytes (16 KiB) UTF-8 source text per batch, `65536` bytes (64 KiB) response size cap.
+   - Batch bounds: maximum `32` items per batch, `16384` bytes (16 KiB) UTF-8 source text per batch, `65536` bytes (64 KiB) response size cap (subsequently adjusted per `defaults.json#adjustments` to `64` items, `24576` bytes source, and `262144` bytes / 256 KiB response content cap with a separate SSE raw wire safety cap).
    - Sliding window duration: `60` seconds.
    - Tab rate limits: `4` batches / 60 s, `12000` Unicode code points / 60 s.
    - Site rate limits: `12` batches / 60 s, `36000` Unicode code points / 60 s.

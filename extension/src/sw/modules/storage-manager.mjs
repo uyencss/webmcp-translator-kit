@@ -13,6 +13,13 @@ export function createStorageManager({
   let storageAccessFailed = false;
   let currentAccessLevel = 'TRUSTED_AND_UNTRUSTED_CONTEXTS';
   let _forceStorageAccessFailure = false;
+  let tabOverridesChain = Promise.resolve();
+
+  function runInTabOverridesChain(fn) {
+    const next = tabOverridesChain.then(fn, fn);
+    tabOverridesChain = next.catch(() => {});
+    return next;
+  }
 
   function resetStorageAccessStateForTest() {
     storageAccessInitialized = false;
@@ -131,8 +138,42 @@ export function createStorageManager({
     if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.session) {
       throw createTypedError('CONSENT_STATE_UNAVAILABLE', 'chrome.storage.session unavailable', false);
     }
-    const res = await chrome.storage.session.get(['tab_overrides']);
-    return res.tab_overrides || {};
+    try {
+      const res = await chrome.storage.session.get(['tab_overrides']);
+      return res.tab_overrides || {};
+    } catch (err) {
+      throw createTypedError(
+        'CONSENT_STATE_UNAVAILABLE',
+        'Failed to read tab overrides from session storage',
+        false,
+        { reason: err && err.message ? String(err.message) : 'Storage read error' }
+      );
+    }
+  }
+
+  async function updateTabOverrides(mutator) {
+    return runInTabOverridesChain(async () => {
+      if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.session) {
+        throw createTypedError('CONSENT_STATE_UNAVAILABLE', 'chrome.storage.session unavailable', false);
+      }
+      try {
+        const res = await chrome.storage.session.get(['tab_overrides']);
+        const tabOverrides = { ...(res.tab_overrides || {}) };
+        const changed = await mutator(tabOverrides);
+        if (changed !== false) {
+          await chrome.storage.session.set({ tab_overrides: tabOverrides });
+        }
+        return tabOverrides;
+      } catch (err) {
+        if (err && err.error) throw err;
+        throw createTypedError(
+          'CONSENT_STATE_UNAVAILABLE',
+          'Failed to update tab overrides in session storage',
+          false,
+          { reason: err && err.message ? String(err.message) : 'Storage write error' }
+        );
+      }
+    });
   }
 
   return {
@@ -142,6 +183,7 @@ export function createStorageManager({
     getStoredSites,
     getStoredRegistrations,
     getStoredTabOverrides,
+    updateTabOverrides,
     resetStorageAccessStateForTest,
     setTestStorageAccessFailure,
     getCurrentAccessLevel: () => currentAccessLevel

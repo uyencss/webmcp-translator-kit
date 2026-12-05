@@ -10,15 +10,35 @@ import {
 } from '../../cache.mjs';
 
 export const MAX_ERROR_LOG_ENTRIES = 50;
+const ERROR_LOG_BURST_DEDUP_MS = 2000;
 let errorLog = [];
+let errorLogLoaded = false;
+let errorLogStorageRef = null;
+let errorLogInitPromise = null;
+let errorLogChain = Promise.resolve();
+
+function runInErrorLogChain(fn) {
+  const next = errorLogChain.then(fn, fn);
+  errorLogChain = next.catch(() => {});
+  return next;
+}
+
+function getCurrentErrorStorageRef() {
+  return (typeof chrome !== 'undefined' && chrome.storage)
+    ? (chrome.storage.local || chrome.storage.session || null)
+    : null;
+}
 
 export async function initErrorLog() {
+  const storageRef = getCurrentErrorStorageRef();
+  errorLogStorageRef = storageRef;
   try {
     if (typeof chrome !== 'undefined' && chrome.storage) {
       if (chrome.storage.local) {
         const resLocal = await chrome.storage.local.get(['errorLog']);
         if (Array.isArray(resLocal?.errorLog) && resLocal.errorLog.length > 0) {
           errorLog = resLocal.errorLog.slice(0, MAX_ERROR_LOG_ENTRIES);
+          errorLogLoaded = true;
           return;
         }
       }
@@ -30,28 +50,49 @@ export async function initErrorLog() {
       }
     }
   } catch {}
+  errorLogLoaded = true;
+}
+
+async function ensureErrorLogLoaded() {
+  const storageRef = getCurrentErrorStorageRef();
+  if (errorLogLoaded && errorLogStorageRef === storageRef) return;
+  if (errorLogStorageRef !== storageRef) {
+    errorLogLoaded = false;
+    errorLogInitPromise = null;
+    errorLog = [];
+  }
+  if (!errorLogInitPromise) {
+    errorLogInitPromise = initErrorLog().finally(() => {
+      errorLogInitPromise = null;
+    });
+  }
+  await errorLogInitPromise;
 }
 
 export async function getErrorLog() {
-  if (errorLog.length === 0) {
-    await initErrorLog();
-  }
-  return [...errorLog];
+  return runInErrorLogChain(async () => {
+    await ensureErrorLogLoaded();
+    return [...errorLog];
+  });
 }
 
 export async function clearErrorLog() {
-  errorLog = [];
-  try {
-    if (typeof chrome !== 'undefined' && chrome.storage) {
-      if (chrome.storage.session) {
-        await chrome.storage.session.remove(['errorLog']);
+  return runInErrorLogChain(async () => {
+    errorLog = [];
+    errorLogStorageRef = getCurrentErrorStorageRef();
+    errorLogLoaded = true;
+    try {
+      if (typeof chrome !== 'undefined' && chrome.storage) {
+        if (chrome.storage.session) {
+          await chrome.storage.session.remove(['errorLog']);
+        }
+        if (chrome.storage.local) {
+          await chrome.storage.local.remove(['errorLog']);
+        }
       }
-      if (chrome.storage.local) {
-        await chrome.storage.local.remove(['errorLog']);
-      }
-    }
-  } catch {}
-  return { ok: true };
+    } catch {}
+    return { ok: true };
+  });
 }
 
 export async function recordErrorLog(err, { model = '', tabId = null, isTerminal = false } = {}) {
@@ -76,33 +117,62 @@ export async function recordErrorLog(err, { model = '', tabId = null, isTerminal
     model: model || err.model || '',
     tabId: tabId ?? null
   };
-  errorLog.unshift(entry);
-  if (errorLog.length > MAX_ERROR_LOG_ENTRIES) {
-    errorLog = errorLog.slice(0, MAX_ERROR_LOG_ENTRIES);
-  }
-  try {
-    if (typeof chrome !== 'undefined' && chrome.storage) {
-      if (chrome.storage.session) {
-        await chrome.storage.session.set({ errorLog });
-      }
-      if (chrome.storage.local) {
-        await chrome.storage.local.set({ errorLog });
+
+  return runInErrorLogChain(async () => {
+    await ensureErrorLogLoaded();
+    const top = errorLog[0];
+    if (
+      top &&
+      top.code === entry.code &&
+      top.message === entry.message &&
+      top.model === entry.model &&
+      top.tabId === entry.tabId
+    ) {
+      const topTs = Date.parse(top.time);
+      const entryTs = Date.parse(entry.time);
+      if (Number.isFinite(topTs) && Number.isFinite(entryTs) && Math.abs(entryTs - topTs) < ERROR_LOG_BURST_DEDUP_MS) {
+        if (isTerminal) {
+          try {
+            if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+              chrome.runtime.sendMessage({
+                action: 'TRANSLATE_TERMINAL_ERROR',
+                error: top,
+                tabId
+              }).catch(() => {});
+            }
+          } catch {}
+        }
+        return null;
       }
     }
-  } catch {}
-
-  if (isTerminal) {
+    errorLog.unshift(entry);
+    if (errorLog.length > MAX_ERROR_LOG_ENTRIES) {
+      errorLog = errorLog.slice(0, MAX_ERROR_LOG_ENTRIES);
+    }
     try {
-      if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
-        chrome.runtime.sendMessage({
-          action: 'TRANSLATE_TERMINAL_ERROR',
-          error: entry,
-          tabId
-        }).catch(() => {});
+      if (typeof chrome !== 'undefined' && chrome.storage) {
+        if (chrome.storage.session) {
+          await chrome.storage.session.set({ errorLog });
+        }
+        if (chrome.storage.local) {
+          await chrome.storage.local.set({ errorLog });
+        }
       }
     } catch {}
-  }
-  return entry;
+
+    if (isTerminal) {
+      try {
+        if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.sendMessage) {
+          chrome.runtime.sendMessage({
+            action: 'TRANSLATE_TERMINAL_ERROR',
+            error: entry,
+            tabId
+          }).catch(() => {});
+        }
+      } catch {}
+    }
+    return entry;
+  });
 }
 
 // L2 Storage Mutex: serializes clearL2Cache and flushL2Cache to prevent race conditions

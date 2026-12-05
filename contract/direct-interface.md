@@ -91,7 +91,7 @@ Every translation response received from the OpenAI-compatible provider MUST be 
    - **No duplicate items**: Each `id` must appear exactly once in `results`.
 2. **Byte & Character Bounds Enforcement**:
    - Source text in request must not exceed `batch.maxItems` (64 items) or `batch.maxSourceBytesUtf8` (24,576 bytes). Violations fail pre-dispatch with `CAP_EXCEEDED`.
-   - Raw HTTP response body must not exceed `batch.maxResponseBytes` (65,536 bytes). If the Content-Length or stream chunk exceeds this cap, abort immediately with `CAP_EXCEEDED`.
+   - Translated response content (or raw non-SSE HTTP JSON response body) must not exceed `batch.maxResponseBytes` (262,144 bytes / 256 KiB). For `text/event-stream` SSE responses, raw SSE wire bytes are enforced against a separate wire safety cap (`maxSseWireBytes`, default ≥ 4 MiB) while decoded translation content bytes are enforced against `batch.maxResponseBytes`. If either cap is exceeded, abort immediately with `CAP_EXCEEDED` (`capType: "responseBytes"`).
 3. **Timeout & Abort**:
    - Requests are bound to an `AbortController` with a hard timeout of `provider.timeoutMs` (60,000 ms; điều chỉnh 2026-09-30 R-49/R-50 theo số đo batch thật).
    - If the timeout expires before response headers and body are fully parsed, abort and throw `TIMEOUT`.
@@ -178,7 +178,7 @@ The table below defines the initial default values frozen for Phase P0. These va
 | Retry Jitter Ratio | `provider.retryJitterRatio` | `0.2` | +/- 20% randomized jitter |
 | Max Items Per Batch | `batch.maxItems` | `64` | items (điều chỉnh 2026-09-30 R-50) |
 | Max Source UTF-8 Bytes | `batch.maxSourceBytesUtf8` | `24576` | bytes (24 KiB; điều chỉnh 2026-09-30 R-50) |
-| Max Response Bytes | `batch.maxResponseBytes` | `65536` | bytes (64 KiB) |
+| Max Response Bytes | `batch.maxResponseBytes` | `262144` | bytes (256 KiB; điều chỉnh 2026-12-05, tách riêng SSE wire cap) |
 | Rate Limit Window | `rateLimits.windowSeconds` | `60` | seconds (sliding window) |
 | Tab Max Batches | `rateLimits.tab.maxBatches` | `4` | batches / 60 s |
 | Tab Max Source Code Points | `rateLimits.tab.maxSourceCodePoints` | `12000` | Unicode code points / 60 s |

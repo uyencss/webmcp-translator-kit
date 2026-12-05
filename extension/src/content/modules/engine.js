@@ -118,6 +118,7 @@
       'OPT_IN_REQUIRED',
       'SITE_NOT_ALLOWED',
       'PERMISSION_REQUIRED',
+      'DATA_CONSENT_REQUIRED',
       'KEY_ACCESS_UNAVAILABLE',
       'CONSENT_STATE_UNAVAILABLE',
       'RATE_STATE_UNAVAILABLE',
@@ -130,8 +131,19 @@
       'ABORTED'
     ]);
 
+    function isSplittableCapError(err) {
+      return Boolean(
+        err &&
+        err.code === 'CAP_EXCEEDED' &&
+        err.details &&
+        err.details.capType === 'responseBytes' &&
+        items.length > 1
+      );
+    }
+
     function isNonRetryable(err) {
       if (!err) return false;
+      if (isSplittableCapError(err)) return false;
       if (NON_RETRYABLE_CODES.has(err.code)) return true;
       if (err.retryable === false && err.code !== 'TIMEOUT') return true;
       return false;
@@ -299,59 +311,72 @@
       }
     }
 
-    // 1. Initial sendChunk
-    refreshLivePin();
-    if (currentSettings.fallbackConsumed) {
-      const pinned =
-        (runConfig?.model && runConfig.model !== primaryModel ? runConfig.model : null) ||
-        (scrollSession?.active && (scrollSession.fallbackModel || (scrollSession.runConfig?.model !== primaryModel ? scrollSession.runConfig.model : null))) ||
-        (currentSettings.model !== primaryModel ? currentSettings.model : null);
-      if (pinned) {
-        currentSettings.model = pinned;
+    function pinModelForDispatch() {
+      refreshLivePin();
+      if (currentSettings.fallbackConsumed) {
+        const pinned =
+          (runConfig?.model && runConfig.model !== primaryModel ? runConfig.model : null) ||
+          (scrollSession?.active && (scrollSession.fallbackModel || (scrollSession.runConfig?.model !== primaryModel ? scrollSession.runConfig.model : null))) ||
+          (currentSettings.model !== primaryModel ? currentSettings.model : null);
+        if (pinned) {
+          currentSettings.model = pinned;
+        }
       }
     }
-    let resp = await sendChunk(items, currentSettings, targetEpoch, runConfig);
-    if (targetEpoch !== undefined && epoch !== targetEpoch) {
-      return { cancelled: true, applied: 0, failed: 0 };
-    }
 
-    const mismatch1 = checkRevisionMismatch(resp);
-    if (mismatch1) {
-      return {
-        cancelled: true,
-        applied: 0,
-        failed: items.length,
-        fatal: true,
-        error: { code: 'ABORTED', message: mismatch1, retryable: false }
-      };
-    }
-
-    syncFallbackState(resp);
-    refreshLivePin();
-
-    let rateLimitAttempts = 0;
-    const MAX_RATE_LIMIT_RETRIES = 3;
-    while (resp && resp.error && resp.error.code === 'RATE_LIMITED' && rateLimitAttempts < MAX_RATE_LIMIT_RETRIES) {
-      rateLimitAttempts++;
-      const reportedMs = Number(resp.error.details?.retryAfterMs);
-      const backoffMs = 2000 * Math.pow(2, rateLimitAttempts - 1);
-      const delay = Math.min(Math.max(!isNaN(reportedMs) && reportedMs > 0 ? reportedMs : backoffMs, 1000), 60000);
-      const retrySec = Math.ceil(delay / 1000);
-      console.warn(`[WebMCP Translator] Quota exceeded (${resp.error.details?.scope || 'tab'}): attempt ${rateLimitAttempts}/${MAX_RATE_LIMIT_RETRIES}, waiting ${retrySec}s before retry...`);
-      await new Promise((resolve) => setTimeout(resolve, delay));
+    async function sendAttemptWithRateLimitBackoff({ skipRateLimitLoop = false } = {}) {
+      pinModelForDispatch();
+      let r = await sendChunk(items, currentSettings, targetEpoch, runConfig);
       if (targetEpoch !== undefined && epoch !== targetEpoch) {
-        return { cancelled: true, applied: 0, failed: 0 };
+        return { cancelled: true };
       }
+      const mismatch = checkRevisionMismatch(r);
+      if (mismatch) {
+        return { mismatch };
+      }
+      syncFallbackState(r);
       refreshLivePin();
-      resp = await sendChunk(items, currentSettings, targetEpoch, runConfig);
-      syncFallbackState(resp);
-      refreshLivePin();
+
+      let rateLimitAttempts = 0;
+      const MAX_RATE_LIMIT_RETRIES = 3;
+      while (
+        !skipRateLimitLoop &&
+        r &&
+        r.error &&
+        r.error.code === 'RATE_LIMITED' &&
+        !r.error.details?.impossible &&
+        rateLimitAttempts < MAX_RATE_LIMIT_RETRIES
+      ) {
+        rateLimitAttempts++;
+        const reportedMs = Number(r.error.details?.retryAfterMs);
+        const backoffMs = 2000 * Math.pow(2, rateLimitAttempts - 1);
+        const delay = Math.min(Math.max(!isNaN(reportedMs) && reportedMs > 0 ? reportedMs : backoffMs, 1000), 60000);
+        const retrySec = Math.ceil(delay / 1000);
+        console.warn(`[WebMCP Translator] Quota exceeded (${r.error.details?.scope || 'tab'}): attempt ${rateLimitAttempts}/${MAX_RATE_LIMIT_RETRIES}, waiting ${retrySec}s before retry...`);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (targetEpoch !== undefined && epoch !== targetEpoch) {
+          return { cancelled: true };
+        }
+        pinModelForDispatch();
+        r = await sendChunk(items, currentSettings, targetEpoch, runConfig);
+        if (targetEpoch !== undefined && epoch !== targetEpoch) {
+          return { cancelled: true };
+        }
+        const retryMismatch = checkRevisionMismatch(r);
+        if (retryMismatch) {
+          return { mismatch: retryMismatch };
+        }
+        syncFallbackState(r);
+        refreshLivePin();
+      }
+      return { resp: r };
     }
-    if (resp && resp.error && isNonRetryable(resp.error)) {
-      const isFb = Boolean(currentSettings.fallbackConsumed || resp.error.fallbackConsumed || resp.error.details?.fallbackConsumed || runConfig?.fallbackConsumed || (scrollSession?.active && scrollSession?.fallbackConsumed));
-      const isRespFb = Boolean(resp.error.fallbackConsumed || resp.error.details?.fallbackConsumed);
+
+    function formatNonRetryableResult(r) {
+      const isFb = Boolean(currentSettings.fallbackConsumed || r.error.fallbackConsumed || r.error.details?.fallbackConsumed || runConfig?.fallbackConsumed || (scrollSession?.active && scrollSession?.fallbackConsumed));
+      const isRespFb = Boolean(r.error.fallbackConsumed || r.error.details?.fallbackConsumed);
       const fbMod = isFb
-        ? (isRespFb ? (resp.error.details?.model || resp.error.details?.lastAttemptedModel) : null) ||
+        ? (isRespFb ? (r.error.details?.model || r.error.details?.lastAttemptedModel) : null) ||
           (runConfig?.model && runConfig.model !== primaryModel ? runConfig.model : null) ||
           (scrollSession?.active && (scrollSession?.fallbackModel || (scrollSession?.runConfig?.model !== primaryModel ? scrollSession?.runConfig?.model : null))) ||
           (currentSettings.model !== primaryModel ? currentSettings.model : null) ||
@@ -360,14 +385,15 @@
       return {
         applied: 0,
         failed: items.length,
-        error: resp.error,
+        error: r.error,
         fatal: true,
         ...(isFb ? { fallbackConsumed: true, fallbackModel: fbMod } : {}),
-        ...(resp.actualModel || fbMod ? { actualModel: resp.actualModel || fbMod } : {})
+        ...(r.actualModel || fbMod ? { actualModel: r.actualModel || fbMod } : {})
       };
     }
 
-    if (resp && Array.isArray(resp.results)) {
+    async function formatSuccessResult(r) {
+      const resp = r;
       if (resp.actualModel) {
         const isRunFallback = Boolean(
           currentSettings.fallbackConsumed ||
@@ -388,7 +414,7 @@
       const failedCount = Array.isArray(resp.missingIds) ? resp.missingIds.length : (resp.failed || 0);
       const missingIds = Array.isArray(resp.missingIds)
         ? resp.missingIds
-        : (failedCount > 0 ? items.filter((it) => !resp.results?.some((r) => r && r.id === it.id)).map((it) => it.id) : []);
+        : (failedCount > 0 ? items.filter((it) => !resp.results?.some((resItem) => resItem && resItem.id === it.id)).map((it) => it.id) : []);
       const isFallback = Boolean(
         currentSettings.fallbackConsumed ||
         resp.fallbackConsumed ||
@@ -409,6 +435,7 @@
       // return { applied: patchResult.applied, failed: failedCount, missingIds };
       return {
         applied: patchResult.applied,
+        alreadyApplied: patchResult.alreadyApplied || 0,
         failed: failedCount,
         missingIds,
         ...(isFallback ? { fallbackConsumed: true, fallbackModel } : {}),
@@ -416,112 +443,65 @@
       };
     }
 
-    // 2. Retry 1 time after ~800 ms if error
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    if (targetEpoch !== undefined && epoch !== targetEpoch) {
+    // 1. Initial sendChunk
+    const attempt1 = await sendAttemptWithRateLimitBackoff();
+    if (attempt1.cancelled) {
       return { cancelled: true, applied: 0, failed: 0 };
     }
-
-    refreshLivePin();
-    if (currentSettings.fallbackConsumed) {
-      const pinned =
-        (runConfig?.model && runConfig.model !== primaryModel ? runConfig.model : null) ||
-        (scrollSession?.active && (scrollSession.fallbackModel || (scrollSession.runConfig?.model !== primaryModel ? scrollSession.runConfig.model : null))) ||
-        (currentSettings.model !== primaryModel ? currentSettings.model : null);
-      if (pinned) {
-        currentSettings.model = pinned;
-      }
-    }
-    resp = await sendChunk(items, currentSettings, targetEpoch, runConfig);
-    if (targetEpoch !== undefined && epoch !== targetEpoch) {
-      return { cancelled: true, applied: 0, failed: 0 };
-    }
-
-    const mismatch2 = checkRevisionMismatch(resp);
-    if (mismatch2) {
+    if (attempt1.mismatch) {
       return {
         cancelled: true,
         applied: 0,
         failed: items.length,
         fatal: true,
-        error: { code: 'ABORTED', message: mismatch2, retryable: false }
+        error: { code: 'ABORTED', message: attempt1.mismatch, retryable: false }
       };
     }
-
-    syncFallbackState(resp);
-    refreshLivePin();
+    let resp = attempt1.resp;
 
     if (resp && resp.error && isNonRetryable(resp.error)) {
-      const isFb = Boolean(currentSettings.fallbackConsumed || resp.error.fallbackConsumed || resp.error.details?.fallbackConsumed || runConfig?.fallbackConsumed || (scrollSession?.active && scrollSession?.fallbackConsumed));
-      const isRespFb = Boolean(resp.error.fallbackConsumed || resp.error.details?.fallbackConsumed);
-      const fbMod = isFb
-        ? (isRespFb ? (resp.error.details?.model || resp.error.details?.lastAttemptedModel) : null) ||
-          (runConfig?.model && runConfig.model !== primaryModel ? runConfig.model : null) ||
-          (scrollSession?.active && (scrollSession?.fallbackModel || (scrollSession?.runConfig?.model !== primaryModel ? scrollSession?.runConfig?.model : null))) ||
-          (currentSettings.model !== primaryModel ? currentSettings.model : null) ||
-          null
-        : null;
-      return {
-        applied: 0,
-        failed: items.length,
-        error: resp.error,
-        fatal: true,
-        ...(isFb ? { fallbackConsumed: true, fallbackModel: fbMod } : {}),
-        ...(resp.actualModel || fbMod ? { actualModel: resp.actualModel || fbMod } : {})
-      };
+      return formatNonRetryableResult(resp);
+    }
+    if (resp && Array.isArray(resp.results)) {
+      return await formatSuccessResult(resp);
     }
 
-    if (resp && Array.isArray(resp.results)) {
-      if (resp.actualModel) {
-        const isRunFallback = Boolean(
-          currentSettings.fallbackConsumed ||
-          runConfig?.fallbackConsumed ||
-          (scrollSession?.active && scrollSession?.fallbackConsumed)
-        );
-        const isRespFallback = Boolean(resp.fallbackConsumed || (resp.fallbackIndex && resp.fallbackIndex > 0));
-        if (!isRunFallback || isRespFallback) {
-          lastTranslateStatus.actualModel = resp.actualModel;
-          lastTranslateStatus.fallbackIndex = resp.fallbackIndex || 0;
-        }
-      }
-      const patchResult = await applyBatchThrottled(resp.results, targetEpoch);
+    // 2. Retry 1 time after ~800 ms if error (skip same-size retry for splittable CAP_EXCEEDED)
+    if (!isSplittableCapError(resp?.error)) {
+      await new Promise((resolve) => setTimeout(resolve, 800));
       if (targetEpoch !== undefined && epoch !== targetEpoch) {
         return { cancelled: true, applied: 0, failed: 0 };
       }
-      refreshLivePin();
-      const failedCount = Array.isArray(resp.missingIds) ? resp.missingIds.length : (resp.failed || 0);
-      const missingIds = Array.isArray(resp.missingIds)
-        ? resp.missingIds
-        : (failedCount > 0 ? items.filter((it) => !resp.results?.some((r) => r && r.id === it.id)).map((it) => it.id) : []);
-      const isFallback = Boolean(
-        currentSettings.fallbackConsumed ||
-        resp.fallbackConsumed ||
-        runConfig?.fallbackConsumed ||
-        (scrollSession?.active && scrollSession?.fallbackConsumed) ||
-        (resp.fallbackIndex && resp.fallbackIndex > 0)
-      );
-      const isRespFallback = Boolean(resp.fallbackConsumed || (resp.fallbackIndex && resp.fallbackIndex > 0));
-      const fallbackModel = isFallback
-        ? (isRespFallback ? resp.actualModel : null) ||
-          (runConfig?.model && runConfig.model !== primaryModel ? runConfig.model : null) ||
-          (scrollSession?.active && (scrollSession?.fallbackModel || (scrollSession?.runConfig?.model !== primaryModel ? scrollSession?.runConfig?.model : null))) ||
-          (currentSettings.model !== primaryModel ? currentSettings.model : null) ||
-          runConfig?.model ||
-          currentSettings.model ||
-          null
-        : null;
-      return {
-        applied: patchResult.applied,
-        failed: failedCount,
-        missingIds,
-        ...(isFallback ? { fallbackConsumed: true, fallbackModel } : {}),
-        ...(resp.actualModel || fallbackModel ? { actualModel: resp.actualModel || fallbackModel } : {})
-      };
+
+      const attempt2 = await sendAttemptWithRateLimitBackoff({ skipRateLimitLoop: true });
+      if (attempt2.cancelled) {
+        return { cancelled: true, applied: 0, failed: 0 };
+      }
+      if (attempt2.mismatch) {
+        return {
+          cancelled: true,
+          applied: 0,
+          failed: items.length,
+          fatal: true,
+          error: { code: 'ABORTED', message: attempt2.mismatch, retryable: false }
+        };
+      }
+      resp = attempt2.resp;
+
+      if (resp && resp.error && isNonRetryable(resp.error)) {
+        return formatNonRetryableResult(resp);
+      }
+      if (resp && Array.isArray(resp.results)) {
+        return await formatSuccessResult(resp);
+      }
     }
+
+    const splittableCap = isSplittableCapError(resp?.error);
 
     // If fallback was consumed, retry budget (1 retry) is now exhausted: terminal error.
     // Do not bisect from primary, do not restart primary, do not escalate again.
-    if (currentSettings.fallbackConsumed) {
+    // Exception: CAP_EXCEEDED (responseBytes) splits payload size on the SAME pinned fallback model.
+    if (currentSettings.fallbackConsumed && !splittableCap) {
       const pinned =
         (runConfig?.model && runConfig.model !== primaryModel ? runConfig.model : null) ||
         (scrollSession?.active && (scrollSession?.fallbackModel || (scrollSession?.runConfig?.model !== primaryModel ? scrollSession?.runConfig?.model : null))) ||
@@ -538,8 +518,10 @@
       };
     }
 
-    // 3. If still failing, depth < 2 and items.length > 8: binary split & recurse sequentially
-    if (depth < 2 && items.length > 8) {
+    // 3. If still failing: binary split & recurse sequentially
+    //    Normal errors: depth < 2 && items.length > 8; responseBytes CAP_EXCEEDED: depth < 4 && items.length > 1
+    const canSplit = splittableCap ? (depth < 4 && items.length > 1) : (depth < 2 && items.length > 8);
+    if (canSplit) {
       refreshLivePin();
       const mid = Math.ceil(items.length / 2);
       const leftItems = items.slice(0, mid);
@@ -549,8 +531,19 @@
       if (targetEpoch !== undefined && epoch !== targetEpoch) {
         return { cancelled: true, applied: 0, failed: 0 };
       }
-      if (leftRes.cancelled || leftRes.fatal) {
+      if (leftRes.cancelled) {
         return leftRes;
+      }
+      if (leftRes.fatal) {
+        const rightIds = rightItems.map((it) => it.id);
+        return {
+          ...leftRes,
+          failed: (leftRes.failed || 0) + rightItems.length,
+          missingIds: [
+            ...(Array.isArray(leftRes.missingIds) ? leftRes.missingIds : leftItems.map((it) => it.id)),
+            ...rightIds
+          ]
+        };
       }
       refreshLivePin();
 
@@ -583,12 +576,15 @@
         ? (rightRes.fallbackModel || leftRes.fallbackModel || runConfig?.model || (scrollSession?.active && scrollSession?.fallbackModel) || currentSettings.model || rightRes.actualModel || leftRes.actualModel || null)
         : null;
 
+      const combinedFailed = (leftRes.failed || 0) + (rightRes.failed || 0);
+      const combinedError = rightRes.error || leftRes.error || (combinedFailed > 0 ? resp?.error : undefined);
+
       return {
-        applied: (leftRes.applied || 0) + (rightRes.alreadyApplied || 0) + (leftRes.alreadyApplied || 0) + (rightRes.applied || 0),
+        applied: (leftRes.applied || 0) + (rightRes.applied || 0),
         alreadyApplied: (leftRes.alreadyApplied || 0) + (rightRes.alreadyApplied || 0),
-        failed: (leftRes.failed || 0) + (rightRes.failed || 0),
+        failed: combinedFailed,
         missingIds: combinedMissing,
-        error: rightRes.error || leftRes.error || resp?.error,
+        ...(combinedError ? { error: combinedError } : {}),
         ...(splitFallbackConsumed ? { fallbackConsumed: true, fallbackModel: splitFallbackModel } : {}),
         ...(rightRes.actualModel || leftRes.actualModel || splitFallbackModel ? { actualModel: rightRes.actualModel || leftRes.actualModel || splitFallbackModel } : {}),
         ...(rightRes.fatal ? { fatal: true } : {})
@@ -652,6 +648,7 @@
     const targetModel = settings.model || 'ag/gemini-3.1-pro-low';
 
     try {
+      pruneDisconnectedRecs();
       const items = collect(document.body, false);
       const chunks = chunkItems(items);
       const bytesTotal = items.reduce((sum, it) => sum + countUtf8Bytes(it.text), 0);
@@ -743,7 +740,7 @@
       }
       await Promise.all(workers);
 
-      if (epoch !== currentEpoch && !runAborted) {
+      if (epoch !== currentEpoch) {
         finishRun();
         return { cancelled: true };
       }
@@ -765,15 +762,16 @@
       if ((finalApplied === 0 && totalFailed > 0) || (lastError && (lastError.code === 'DROPPED_ON_RESTART' || lastError.code === 'ABORTED')) || (runAborted && lastError)) {
         lastTranslateStatus.state = 'error';
         lastTranslateStatus.error = lastError || { code: 'CHUNK_FAILED', message: 'All chunks failed' };
-        if (!lastTranslateStatus.error?.logged) {
+        if (!lastTranslateStatus.error?.logged && lastTranslateStatus.error?.code !== 'ABORTED') {
           try {
-            if (chrome?.runtime?.sendMessage) {
-              chrome.runtime.sendMessage({
+            if (!__wmtHalted && __wmtValidContext()) {
+              const p = chrome.runtime.sendMessage({
                 action: 'RECORD_ERROR_LOG',
                 error: lastTranslateStatus.error,
                 model: targetModel,
                 isTerminal: true
-              }).catch(() => {});
+              });
+              if (p && typeof p.catch === 'function') p.catch(() => {});
             }
           } catch {}
           if (typeof lastTranslateStatus.error === 'object' && lastTranslateStatus.error) {
@@ -806,18 +804,18 @@
       };
     } catch (err) {
       if (epoch === currentEpoch) {
-        finishRun();
         const elapsedMs = Date.now() - startTime;
         lastTranslateStatus.state = 'error';
         lastTranslateStatus.error = { code: 'INTERNAL', message: err && err.message ? String(err.message) : 'Translation failed' };
         try {
-          if (chrome?.runtime?.sendMessage) {
-            chrome.runtime.sendMessage({
+          if (!__wmtHalted && __wmtValidContext()) {
+            const p = chrome.runtime.sendMessage({
               action: 'RECORD_ERROR_LOG',
               error: lastTranslateStatus.error,
               model: targetModel,
               isTerminal: true
-            }).catch(() => {});
+            });
+            if (p && typeof p.catch === 'function') p.catch(() => {});
           }
         } catch {}
         if (typeof lastTranslateStatus.error === 'object' && lastTranslateStatus.error) {
@@ -825,6 +823,7 @@
         }
         lastTranslateStatus.model = targetModel;
         lastTranslateStatus.elapsedMs = elapsedMs;
+        finishRun();
         return { ok: false, error: lastTranslateStatus.error, applied: 0, failed: 0, model: targetModel, elapsedMs };
       }
       return { cancelled: true };
@@ -841,9 +840,11 @@
     inFlight: 0,
     mainObserver: null,
     secondaryObservers: [],
+    secondaryScrollRoots: [],
     mutationObserver: null,
     scrollListener: null,
     readyBlocks: new Set(),
+    collectedIds: new Set(),
     blockedIds: new Set(),
     failedIds: new Set(),
     abortedIds: new Set(),
@@ -858,6 +859,7 @@
     flushCurrentBlock: null,
     followUpDomWalker: null,
     followUpConsecutivePastBottom: 0,
+    followUpTotalScanned: 0,
     domSweepNeeded: false,
     flushSeenRecIds: new Set(),
     debounceTimer: null,

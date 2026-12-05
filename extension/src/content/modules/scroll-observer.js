@@ -112,33 +112,20 @@
 
       while (toDrop > 0 && scrollSession.overflowQueue.length > 0) {
         const oldestChunk = scrollSession.overflowQueue[0];
-        if (oldestChunk.length <= toDrop) {
-          scrollSession.overflowQueue.shift();
-          for (const it of oldestChunk) {
-            if (it && it.id) {
-              scrollSession.queuedIds.delete(it.id);
-              if (isRealDrop(it) && !droppedRealIds.has(it.id)) {
-                droppedRealIds.add(it.id);
-                droppedRealCount++;
-                scrollSession.failedIds.add(it.id);
-              }
+        const droppedItems = oldestChunk.length <= toDrop
+          ? scrollSession.overflowQueue.shift()
+          : oldestChunk.splice(0, toDrop);
+        for (const it of droppedItems) {
+          if (it && it.id) {
+            scrollSession.queuedIds.delete(it.id);
+            if (isRealDrop(it) && !droppedRealIds.has(it.id)) {
+              droppedRealIds.add(it.id);
+              droppedRealCount++;
+              scrollSession.failedIds.add(it.id);
             }
           }
-          toDrop -= oldestChunk.length;
-        } else {
-          const droppedItems = oldestChunk.splice(0, toDrop);
-          for (const it of droppedItems) {
-            if (it && it.id) {
-              scrollSession.queuedIds.delete(it.id);
-              if (isRealDrop(it) && !droppedRealIds.has(it.id)) {
-                droppedRealIds.add(it.id);
-                droppedRealCount++;
-                scrollSession.failedIds.add(it.id);
-              }
-            }
-          }
-          toDrop = 0;
         }
+        toDrop = Math.max(0, toDrop - droppedItems.length);
       }
 
       if (droppedRealCount > 0) {
@@ -170,6 +157,30 @@
     };
   }
 
+  function claimAndDispatchScrollChunk(chunk, chunkEpoch) {
+    const validItems = [];
+    const batchPendingKeys = [];
+    const seenChunkIds = new Set();
+
+    for (const it of chunk) {
+      if (!it || !it.id || seenChunkIds.has(it.id)) continue;
+      const valid = revalidateCandidate(it, chunkEpoch);
+      if (!valid) continue;
+      const key = `${valid.id}:${valid.revision}:${chunkEpoch}`;
+      if (pendingSet.has(key)) continue;
+      pendingSet.add(key);
+      batchPendingKeys.push(key);
+      seenChunkIds.add(valid.id);
+      validItems.push(valid);
+    }
+
+    if (validItems.length === 0) return false;
+    scrollSession.inFlight++;
+    updateFabBusy();
+    dispatchScrollBatch(validItems, batchPendingKeys, chunkEpoch);
+    return true;
+  }
+
   function drainOverflowQueue() {
     if (__wmtHalted || !__wmtValidContext() || !scrollSession.active) return false;
     if (!scrollSession.overflowQueue || scrollSession.overflowQueue.length === 0) return false;
@@ -177,36 +188,14 @@
     while (scrollSession.inFlight < MAX_IN_FLIGHT_BATCHES && scrollSession.overflowQueue.length > 0) {
       const chunk = scrollSession.overflowQueue.shift();
       if (!chunk || chunk.length === 0) continue;
-
       if (scrollSession.queuedIds) {
         for (const it of chunk) {
           if (it && it.id) scrollSession.queuedIds.delete(it.id);
         }
       }
-
-      const validItems = [];
-      const batchPendingKeys = [];
-      const chunkEpoch = epoch;
-      const seenChunkIds = new Set();
-
-      for (const it of chunk) {
-        if (!it || !it.id || seenChunkIds.has(it.id)) continue;
-        const valid = revalidateCandidate(it, chunkEpoch);
-        if (!valid) continue;
-        const key = `${valid.id}:${valid.revision}:${chunkEpoch}`;
-        if (pendingSet.has(key)) continue;
-        pendingSet.add(key);
-        batchPendingKeys.push(key);
-        seenChunkIds.add(valid.id);
-        validItems.push(valid);
+      if (claimAndDispatchScrollChunk(chunk, epoch)) {
+        dispatched = true;
       }
-
-      if (validItems.length === 0) continue;
-
-      scrollSession.inFlight++;
-      updateFabBusy();
-      dispatched = true;
-      dispatchScrollBatch(validItems, batchPendingKeys, chunkEpoch);
     }
     return dispatched;
   }
@@ -263,24 +252,7 @@
     while (scrollSession.inFlight < MAX_IN_FLIGHT_BATCHES && chunks.length > 0) {
       const chunk = chunks.shift();
       if (!chunk || chunk.length === 0) break;
-
-      const readyChunk = [];
-      const batchPendingKeys = [];
-      for (const it of chunk) {
-        const valid = revalidateCandidate(it, curEpoch);
-        if (!valid) continue;
-        const key = `${valid.id}:${valid.revision}:${curEpoch}`;
-        if (pendingSet.has(key)) continue;
-        pendingSet.add(key);
-        batchPendingKeys.push(key);
-        readyChunk.push(valid);
-      }
-
-      if (readyChunk.length === 0) continue;
-
-      scrollSession.inFlight++;
-      updateFabBusy();
-      dispatchScrollBatch(readyChunk, batchPendingKeys, curEpoch);
+      claimAndDispatchScrollChunk(chunk, curEpoch);
     }
 
     if (chunks.length > 0) {
@@ -292,6 +264,29 @@
   const SWEEP_SLICE_NODE_BUDGET = 250;
   const SWEEP_MAX_CONSECUTIVE_PAST_BOTTOM = 30;
   const SWEEP_MAX_TOTAL_SCANNED = 10000;
+
+  function tryCollectScrollCandidate(tn, distToViewport, seenRecIds, candidateRecs, checkFallbackConsumed) {
+    const rec = ensureRec(tn);
+    refreshIfExternallyModified(rec);
+    if (scrollSession.blockedIds.has(rec.id) || scrollSession.failedIds.has(rec.id)) return;
+    if (checkFallbackConsumed && scrollSession.fallbackConsumedIds && scrollSession.fallbackConsumedIds.has(rec.id)) return;
+    if (scrollSession.queuedIds && scrollSession.queuedIds.has(rec.id)) return;
+    if (rec.translated !== null && tn.nodeValue === rec.translated) return;
+    const pendingKey = `${rec.id}:${rec.revision}:${epoch}`;
+    if (pendingSet.has(pendingKey) || seenRecIds.has(rec.id)) return;
+    seenRecIds.add(rec.id);
+    candidateRecs.push({
+      id: rec.id,
+      text: tn.nodeValue,
+      revision: rec.revision,
+      documentId,
+      dist: distToViewport
+    });
+    if (candidateRecs.length >= SCROLL_MAX_BATCH_ITEMS && scrollSession.inFlight < MAX_IN_FLIGHT_BATCHES) {
+      const batch = candidateRecs.splice(0, SCROLL_MAX_BATCH_ITEMS);
+      dispatchScrollCandidateRecs(batch);
+    }
+  }
 
   function initialScrollSweep() {
     if (__wmtHalted || !__wmtValidContext()) { __wmtHaltStale(); return; }
@@ -344,6 +339,7 @@
         }
       }
 
+      const hiddenCache = typeof WeakMap === 'function' ? new WeakMap() : null;
       const sliceStart = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
       let sliceNodes = 0;
       let stoppedEarly = false;
@@ -355,7 +351,7 @@
           totalScanned++;
           sliceNodes++;
 
-          if (eligibleTextNode(tn)) {
+          if (eligibleTextNode(tn, hiddenCache)) {
             const rect = getTextNodeRect(tn);
             if (rect) {
               if (rect.top > bottomBound) {
@@ -366,33 +362,9 @@
                 }
               } else if (rect.bottom >= topBound) {
                 consecutivePastBottom = 0;
-
                 const blockCenterY = rect.top + (rect.height || (rect.bottom - rect.top) || 0) / 2;
                 const distToViewport = Math.abs(blockCenterY - H / 2);
-
-                const rec = ensureRec(tn);
-                refreshIfExternallyModified(rec);
-                if (!scrollSession.blockedIds.has(rec.id) && !scrollSession.failedIds.has(rec.id) && !(scrollSession.queuedIds && scrollSession.queuedIds.has(rec.id))) {
-                  if (rec.translated === null || tn.nodeValue !== rec.translated) {
-                    const pendingKey = `${rec.id}:${rec.revision}:${epoch}`;
-                    if (!pendingSet.has(pendingKey) && !seenRecIds.has(rec.id)) {
-                      seenRecIds.add(rec.id);
-                      candidateRecs.push({
-                        id: rec.id,
-                        text: tn.nodeValue,
-                        revision: rec.revision,
-                        documentId,
-                        dist: distToViewport
-                      });
-
-                      // Dispatch immediately as soon as we have enough for a batch!
-                      if (candidateRecs.length >= SCROLL_MAX_BATCH_ITEMS && scrollSession.inFlight < MAX_IN_FLIGHT_BATCHES) {
-                        const batch = candidateRecs.splice(0, SCROLL_MAX_BATCH_ITEMS);
-                        dispatchScrollCandidateRecs(batch);
-                      }
-                    }
-                  }
-                }
+                tryCollectScrollCandidate(tn, distToViewport, seenRecIds, candidateRecs, false);
               } else {
                 consecutivePastBottom = 0;
               }
@@ -468,6 +440,7 @@
     const H = window.innerHeight || 800;
     const topBound = SCROLL_BEHIND_H * H;
     const bottomBound = (SCROLL_AHEAD_H + 1) * H;
+    const hiddenCache = typeof WeakMap === 'function' ? new WeakMap() : null;
 
     const sliceStart = (typeof performance !== 'undefined' && typeof performance.now === 'function') ? performance.now() : Date.now();
     let sliceNodes = 0;
@@ -521,29 +494,8 @@
       let tn;
       while ((tn = walker.nextNode())) {
         sliceNodes++;
-        if (eligibleTextNode(tn)) {
-          const rec = ensureRec(tn);
-          refreshIfExternallyModified(rec);
-          if (!scrollSession.blockedIds.has(rec.id) && !scrollSession.failedIds.has(rec.id) && !(scrollSession.queuedIds && scrollSession.queuedIds.has(rec.id))) {
-            if (rec.translated === null || tn.nodeValue !== rec.translated) {
-              const pendingKey = `${rec.id}:${rec.revision}:${epoch}`;
-              if (!pendingSet.has(pendingKey) && !seenRecIds.has(rec.id)) {
-                seenRecIds.add(rec.id);
-                candidateRecs.push({
-                  id: rec.id,
-                  text: tn.nodeValue,
-                  revision: rec.revision,
-                  documentId,
-                  dist: distToViewport
-                });
-
-                if (candidateRecs.length >= SCROLL_MAX_BATCH_ITEMS && scrollSession.inFlight < MAX_IN_FLIGHT_BATCHES) {
-                  const batch = candidateRecs.splice(0, SCROLL_MAX_BATCH_ITEMS);
-                  dispatchScrollCandidateRecs(batch);
-                }
-              }
-            }
-          }
+        if (eligibleTextNode(tn, hiddenCache)) {
+          tryCollectScrollCandidate(tn, distToViewport, seenRecIds, candidateRecs, false);
         }
 
         if (sliceNodes >= SWEEP_SLICE_NODE_BUDGET) {
@@ -568,6 +520,8 @@
     // Phase B: Walk DOM text nodes in [topBound, bottomBound] if domSweepNeeded or followUpDomWalker active
     if (!hitBudget && (scrollSession.domSweepNeeded || scrollSession.followUpDomWalker)) {
       if (!scrollSession.followUpDomWalker) {
+        scrollSession.followUpConsecutivePastBottom = 0;
+        scrollSession.followUpTotalScanned = 0;
         const root = document.body || document.documentElement;
         if (root) {
           try {
@@ -584,6 +538,7 @@
           tn = scrollSession.followUpDomWalker.nextNode();
         } catch {
           scrollSession.followUpDomWalker = null;
+          scrollSession.domSweepNeeded = false;
           break;
         }
         if (!tn) {
@@ -593,34 +548,20 @@
         }
 
         sliceNodes++;
-        if (eligibleTextNode(tn)) {
+        scrollSession.followUpTotalScanned = (scrollSession.followUpTotalScanned || 0) + 1;
+        if (eligibleTextNode(tn, hiddenCache)) {
           const rect = getTextNodeRect(tn);
           if (rect && rect.bottom >= topBound && rect.top <= bottomBound) {
             const blockCenterY = rect.top + (rect.height || (rect.bottom - rect.top) || 0) / 2;
             const distToViewport = Math.abs(blockCenterY - H / 2);
-            const rec = ensureRec(tn);
-            refreshIfExternallyModified(rec);
-            if (!scrollSession.blockedIds.has(rec.id) && !scrollSession.failedIds.has(rec.id) && !(scrollSession.fallbackConsumedIds && scrollSession.fallbackConsumedIds.has(rec.id)) && !(scrollSession.queuedIds && scrollSession.queuedIds.has(rec.id))) {
-              if (rec.translated === null || tn.nodeValue !== rec.translated) {
-                const pendingKey = `${rec.id}:${rec.revision}:${epoch}`;
-                if (!pendingSet.has(pendingKey) && !seenRecIds.has(rec.id)) {
-                  seenRecIds.add(rec.id);
-                  candidateRecs.push({
-                    id: rec.id,
-                    text: tn.nodeValue,
-                    revision: rec.revision,
-                    documentId,
-                    dist: distToViewport
-                  });
-
-                  if (candidateRecs.length >= SCROLL_MAX_BATCH_ITEMS && scrollSession.inFlight < MAX_IN_FLIGHT_BATCHES) {
-                    const batch = candidateRecs.splice(0, SCROLL_MAX_BATCH_ITEMS);
-                    dispatchScrollCandidateRecs(batch);
-                  }
-                }
-              }
-            }
+            tryCollectScrollCandidate(tn, distToViewport, seenRecIds, candidateRecs, true);
           }
+        }
+
+        if (scrollSession.followUpTotalScanned >= SWEEP_MAX_TOTAL_SCANNED) {
+          scrollSession.followUpDomWalker = null;
+          scrollSession.domSweepNeeded = false;
+          break;
         }
 
         if (sliceNodes >= SWEEP_SLICE_NODE_BUDGET) {
@@ -689,6 +630,7 @@
   async function dispatchScrollBatch(chunk, batchPendingKeys, chunkEpoch) {
     // Fatal outcomes must not reschedule a flush (avoids hot-loop spam)
     let batchFatal = false;
+    let rateLimitedChunk = null;
     try {
       if (__wmtHalted || !__wmtValidContext() || (chunkEpoch !== undefined && epoch !== chunkEpoch) || !scrollSession.active) {
         if (__wmtHalted || !__wmtValidContext()) __wmtHaltStale();
@@ -749,23 +691,25 @@
           }
         }
       }
+      const isRetryableRateLimit = Boolean(res.error?.code === 'RATE_LIMITED' && !res.error?.details?.impossible);
       if (res.failed) {
         const isBypass = !isFallbackConsumed && (res.error?.code === 'INVALID_SCHEMA' || res.error?.code === 'ZERO_ITEM') && !isZeroByteOrZeroTrace(res.error);
-        if (!res.error || !isBypass) {
+        if (!res.error || (!isBypass && !isRetryableRateLimit)) {
           lastTranslateStatus.totalFailed += res.failed;
         }
       }
       if (res.error) {
         lastTranslateStatus.lastError = res.error;
-        if (!res.error.logged && res.error.code !== 'ABORTED') {
+        if (!res.error.logged && res.error.code !== 'ABORTED' && !isRetryableRateLimit) {
           try {
-            if (chrome?.runtime?.sendMessage) {
-              chrome.runtime.sendMessage({
+            if (!__wmtHalted && __wmtValidContext()) {
+              const p = chrome.runtime.sendMessage({
                 action: 'RECORD_ERROR_LOG',
                 error: res.error,
                 model: scrollModel,
                 isTerminal: Boolean(res.fatal)
-              }).catch(() => {});
+              });
+              if (p && typeof p.catch === 'function') p.catch(() => {});
             }
           } catch {}
           if (typeof res.error === 'object' && res.error) {
@@ -776,7 +720,7 @@
 
       // WI-20 / WI-23: Missing or failed items in this batch are recorded in blockedIds and failedIds for the current run
       // so they are counted as failed only once and not repeatedly rescheduled across scroll events in this session.
-      if (Array.isArray(res.missingIds) && res.missingIds.length > 0 && res.error?.code !== 'RATE_LIMITED') {
+      if (Array.isArray(res.missingIds) && res.missingIds.length > 0 && !isRetryableRateLimit) {
         for (const mid of res.missingIds) {
           scrollSession.blockedIds.add(mid);
           scrollSession.failedIds.add(mid);
@@ -787,22 +731,26 @@
         }
       }
 
+      const SCROLL_STOP_CODES = new Set([
+        'OPT_IN_REQUIRED', 'SITE_NOT_ALLOWED', 'PERMISSION_REQUIRED', 'DATA_CONSENT_REQUIRED',
+        'CONSENT_STATE_UNAVAILABLE', 'CONSENT_DENIED', 'KEY_ACCESS_UNAVAILABLE',
+        'MISSING_CONFIG', 'HTTP_401', 'HTTP_403'
+      ]);
+
       if (res.fatal) {
         batchFatal = true;
-        if (res.error?.code !== 'RATE_LIMITED') {
+        const errCode = res.error?.code;
+        if (!isRetryableRateLimit) {
+          const isWatchdogRetryable = !isFallbackConsumed && (errCode === 'INVALID_SCHEMA' || errCode === 'ZERO_ITEM') && !isZeroByteOrZeroTrace(res.error);
+          const markFailed = !SCROLL_STOP_CODES.has(errCode) && errCode !== 'DROPPED_ON_RESTART' && !isWatchdogRetryable;
           for (const item of chunk) {
             scrollSession.blockedIds.add(item.id);
             if (isFallbackConsumed) {
               if (!scrollSession.fallbackConsumedIds) scrollSession.fallbackConsumedIds = new Set();
               scrollSession.fallbackConsumedIds.add(item.id);
             }
-            const isWatchdogRetryable = !isFallbackConsumed && (res.error?.code === 'INVALID_SCHEMA' || res.error?.code === 'ZERO_ITEM') && !isZeroByteOrZeroTrace(res.error);
-            if (!['OPT_IN_REQUIRED', 'SITE_NOT_ALLOWED', 'PERMISSION_REQUIRED',
-              'CONSENT_STATE_UNAVAILABLE', 'CONSENT_DENIED', 'KEY_ACCESS_UNAVAILABLE',
-              'MISSING_CONFIG', 'HTTP_401', 'HTTP_403', 'DROPPED_ON_RESTART'].includes(res.error?.code) && !isWatchdogRetryable) {
-              scrollSession.failedIds.add(item.id);
-            }
-            if (res.error?.code === 'ABORTED' || res.cancelled) {
+            if (markFailed) scrollSession.failedIds.add(item.id);
+            if (errCode === 'ABORTED' || res.cancelled) {
               if (!scrollSession.abortedIds) scrollSession.abortedIds = new Set();
               scrollSession.abortedIds.add(item.id);
               scrollSession.failedIds.add(item.id);
@@ -811,17 +759,17 @@
         }
         // Lifecycle aborts stop this batch without replay; the watcher stays
         // available for a later scroll after config changes or SW restart.
-        if (['OPT_IN_REQUIRED', 'SITE_NOT_ALLOWED', 'PERMISSION_REQUIRED',
-          'CONSENT_STATE_UNAVAILABLE', 'CONSENT_DENIED', 'KEY_ACCESS_UNAVAILABLE',
-          'MISSING_CONFIG', 'HTTP_401', 'HTTP_403'].includes(res.error?.code)) cancelActiveTranslation();
+        if (SCROLL_STOP_CODES.has(errCode)) cancelActiveTranslation();
       }
 
-      // Handle RATE_LIMITED with single timer + jitter (no spin)
-      if (res.error && res.error.code === 'RATE_LIMITED') {
+      // Handle retryable RATE_LIMITED with single timer + jitter (no spin) and re-enqueue chunk
+      if (isRetryableRateLimit) {
+        rateLimitedChunk = chunk;
         const retryAfterMs = (res.error.details?.retryAfterMs || 2000) + Math.floor(Math.random() * 100) + 50;
         if (!scrollSession.retryTimer) {
           scrollSession.retryTimer = setTimeout(() => {
             scrollSession.retryTimer = null;
+            drainOverflowQueue();
             flushReadyBlocks();
           }, retryAfterMs);
         }
@@ -846,9 +794,12 @@
         pendingSet.delete(k);
       }
       if ((chunkEpoch === undefined || epoch === chunkEpoch) && scrollSession.active) {
+        if (rateLimitedChunk) {
+          enqueueOverflowChunks([rateLimitedChunk]);
+        }
         scrollSession.inFlight = Math.max(0, scrollSession.inFlight - 1);
         updateFabBusy();
-        if (!batchFatal && scrollSession.active && scrollSession.inFlight < MAX_IN_FLIGHT_BATCHES) {
+        if (!batchFatal && !rateLimitedChunk && !scrollSession.retryTimer && scrollSession.active && scrollSession.inFlight < MAX_IN_FLIGHT_BATCHES) {
           if (scrollSession.overflowQueue && scrollSession.overflowQueue.length > 0) {
             drainOverflowQueue();
           }
@@ -856,7 +807,7 @@
             scheduleScrollFlush();
           }
         }
-        if (scrollSession.inFlight === 0 && (!scrollSession.overflowQueue || scrollSession.overflowQueue.length === 0) && !scrollSession.sweepActive) {
+        if (scrollSession.inFlight === 0 && !scrollSession.retryTimer && (!scrollSession.overflowQueue || scrollSession.overflowQueue.length === 0) && !scrollSession.sweepActive) {
           checkWatchdogReconciliation();
         }
       }
@@ -888,11 +839,16 @@
     // Find collected items that are not yet applied and not in failedIds (excluding settled failed items)
     const unappliedRecs = [];
     if (scrollSession.collectedIds) {
-      for (const id of scrollSession.collectedIds) {
+      for (const id of Array.from(scrollSession.collectedIds)) {
         if (scrollSession.failedIds && scrollSession.failedIds.has(id)) continue;
         if (scrollSession.abortedIds && scrollSession.abortedIds.has(id)) continue;
         const rec = lookup(id);
-        if (!rec || !rec.node || !rec.node.isConnected) continue;
+        if (!rec || !rec.node || !rec.node.isConnected) {
+          scrollSession.collectedIds.delete(id);
+          idToRec.delete(id);
+          restoreKept.delete(id);
+          continue;
+        }
         if (rec.translated !== null || restoreKept.has(id) || rec.node.nodeValue === rec.translated) continue;
         unappliedRecs.push(rec);
       }
@@ -963,20 +919,15 @@
       scrollSession.watchdogTimer = null;
       if (__wmtHalted || !scrollSession.active || activeRunToken !== curToken) return;
 
-      // Unblock unapplied items so they can be dispatched
+      const eligibleToDispatch = [];
       for (const rec of unappliedRecs) {
         if (scrollSession.abortedIds && scrollSession.abortedIds.has(rec.id)) continue;
         if (scrollSession.failedIds && scrollSession.failedIds.has(rec.id)) continue;
         if (scrollSession.fallbackConsumedIds && scrollSession.fallbackConsumedIds.has(rec.id)) continue;
         scrollSession.blockedIds.delete(rec.id);
-        scrollSession.failedIds.delete(rec.id);
         if (scrollSession.queuedIds) scrollSession.queuedIds.delete(rec.id);
+        eligibleToDispatch.push(rec);
       }
-      const eligibleToDispatch = unappliedRecs.filter((r) =>
-        (!scrollSession.abortedIds || !scrollSession.abortedIds.has(r.id)) &&
-        (!scrollSession.failedIds || !scrollSession.failedIds.has(r.id)) &&
-        (!scrollSession.fallbackConsumedIds || !scrollSession.fallbackConsumedIds.has(r.id))
-      );
       if (eligibleToDispatch.length > 0) {
         dispatchScrollCandidateRecs(eligibleToDispatch);
       }
@@ -996,108 +947,86 @@
     pendingSet.clear();
 
     stopScrollFollowSession(false);
+    pruneDisconnectedRecs();
 
     currentMode = 'scroll-follow';
     scrollSession.active = true;
     scrollSession.watching = true;
     scrollSession.settings = settings || {};
-    scrollSession.fallbackConsumed = false;
-    scrollSession.fallbackModel = null;
     scrollSession.runConfig = {
       primaryModel: settings?.model || 'ag/gemini-3.1-pro-low',
       revision: typeof settings.configRevision === 'number' ? settings.configRevision : null,
       fallbackConsumed: false,
       model: null
     };
-    scrollSession.blockedIds.clear();
-    scrollSession.failedIds.clear();
+    if (!scrollSession.collectedIds) scrollSession.collectedIds = new Set();
     if (!scrollSession.abortedIds) scrollSession.abortedIds = new Set();
-    else scrollSession.abortedIds.clear();
     if (!scrollSession.fallbackConsumedIds) scrollSession.fallbackConsumedIds = new Set();
-    else scrollSession.fallbackConsumedIds.clear();
-    scrollSession.watchdogRounds = 0;
-    scrollSession.watchdogLastApplied = 0;
     scrollSession.watchdogRunToken = activeRunToken;
-    if (scrollSession.watchdogTimer) {
-      clearTimeout(scrollSession.watchdogTimer);
-      scrollSession.watchdogTimer = null;
-    }
     updateFabBusy();
     scrollSession.epoch = currentEpoch;
 
     lastTranslateStatus.mode = 'scroll-follow';
     lastTranslateStatus.watching = true;
     lastTranslateStatus.state = 'translating';
+    lastTranslateStatus.totalCollected = 0;
+    lastTranslateStatus.totalApplied = 0;
+    lastTranslateStatus.totalFailed = 0;
+    lastTranslateStatus.error = null;
     lastTranslateStatus.lastError = null;
     lastTranslateStatus.progressApplied = 0;
     lastTranslateStatus.model = settings.model || 'ag/gemini-3.1-pro-low';
     lastTranslateStatus.actualModel = null;
     lastTranslateStatus.fallbackIndex = 0;
 
-    // 1 IntersectionObserver for block containers (viewport + one ahead)
-    scrollSession.mainObserver = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.isIntersecting) {
-          scrollSession.readyBlocks.add(entry.target);
-        } else {
-          scrollSession.readyBlocks.delete(entry.target);
-        }
-      }
-      scheduleScrollFlush();
-    }, {
-      root: null,
-      rootMargin: SCROLL_ROOT_MARGIN,
-      threshold: 0
-    });
-
-    // Lazily observe candidate block containers and seed initial readyBlocks in [-2H, 3H]
-    const H = window.innerHeight || 800;
-    const topBound = SCROLL_BEHIND_H * H;
-    const bottomBound = (SCROLL_AHEAD_H + 1) * H;
-    const blocks = document.querySelectorAll(BLOCK_SELECTOR);
-    for (const b of blocks) {
-      if (b.closest && (b.closest('#__wmt-widget-host') || b.closest('[data-wmt-ignore]'))) continue;
-      scrollSession.mainObserver.observe(b);
-      try {
-        const rect = b.getBoundingClientRect();
-        if (rect.bottom >= topBound && rect.top <= bottomBound) {
-          scrollSession.readyBlocks.add(b);
-        }
-      } catch {}
+    function isIgnoredElement(el) {
+      if (!el) return true;
+      return Boolean(
+        el.id === '__wmt-widget-host' ||
+        (el.hasAttribute && el.hasAttribute('data-wmt-ignore')) ||
+        (el.closest && (el.closest('#__wmt-widget-host') || el.closest('[data-wmt-ignore]')))
+      );
     }
 
-    // Detect nested scroll roots: maximum 2 secondary roots
-    const candidateRoots = document.querySelectorAll('div, section, main, article');
-    let secondaryRootsCount = 0;
-    for (const el of candidateRoots) {
-      if (secondaryRootsCount >= 2) break;
-      if (el.closest && (el.closest('#__wmt-widget-host') || el.closest('[data-wmt-ignore]'))) continue;
-      try {
-        const cs = window.getComputedStyle(el);
-        if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 50) {
-          const secObserver = new IntersectionObserver((entries) => {
-            for (const entry of entries) {
-              if (entry.isIntersecting) {
-                scrollSession.readyBlocks.add(entry.target);
-              } else {
-                scrollSession.readyBlocks.delete(entry.target);
-              }
-            }
-            scheduleScrollFlush();
-          }, {
-            root: el,
-            rootMargin: SCROLL_ROOT_MARGIN,
-            threshold: 0
-          });
-          const childBlocks = el.querySelectorAll(BLOCK_SELECTOR);
-          for (const cb of childBlocks) {
-            secObserver.observe(cb);
+    function createBlockIntersectionObserver(rootEl) {
+      return new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) scrollSession.readyBlocks.add(entry.target);
+          else scrollSession.readyBlocks.delete(entry.target);
+        }
+        scheduleScrollFlush();
+      }, { root: rootEl, rootMargin: SCROLL_ROOT_MARGIN, threshold: 0 });
+    }
+
+    function seedVisibleBlocks(observer) {
+      const vh = window.innerHeight || 800;
+      const tb = SCROLL_BEHIND_H * vh;
+      const bb = (SCROLL_AHEAD_H + 1) * vh;
+      const blocks = document.querySelectorAll(BLOCK_SELECTOR);
+      for (const b of blocks) {
+        if (isIgnoredElement(b)) continue;
+        if (observer) observer.observe(b);
+        try {
+          const rect = b.getBoundingClientRect();
+          if (rect.bottom >= tb && rect.top <= bb) {
+            scrollSession.readyBlocks.add(b);
           }
-          scrollSession.secondaryObservers.push(secObserver);
-          secondaryRootsCount++;
-        }
-      } catch {}
+        } catch {}
+      }
     }
+
+    // 1 IntersectionObserver for block containers (viewport + one ahead)
+    scrollSession.mainObserver = createBlockIntersectionObserver(null);
+    seedVisibleBlocks(scrollSession.mainObserver);
+
+    const scanViewportBlocks = () => {
+      scrollSession.domSweepNeeded = true;
+      if (scrollSession.flushSeenRecIds) scrollSession.flushSeenRecIds.clear();
+      if (scrollSession.overflowQueue && scrollSession.overflowQueue.length > 0) drainOverflowQueue();
+      if (scrollSession.inFlight >= MAX_IN_FLIGHT_BATCHES) return;
+      if (scrollSession.readyBlocks.size === 0) seedVisibleBlocks(null);
+      scheduleScrollFlush();
+    };
 
     // Fallback scroll listener for rapid scroll updates (rAF-coalesced so
     // very fast up/down flings don't run full scans more than once per frame)
@@ -1111,53 +1040,52 @@
         scanViewportBlocks();
       });
     };
-
-    const scanViewportBlocks = () => {
-      scrollSession.domSweepNeeded = true;
-      if (scrollSession.flushSeenRecIds) {
-        scrollSession.flushSeenRecIds.clear();
-      }
-      if (scrollSession.overflowQueue && scrollSession.overflowQueue.length > 0) {
-        drainOverflowQueue();
-      }
-      if (scrollSession.inFlight >= MAX_IN_FLIGHT_BATCHES) return;
-      if (scrollSession.readyBlocks.size === 0) {
-        const H = window.innerHeight || 800;
-        const topBound = SCROLL_BEHIND_H * H;
-        const bottomBound = (SCROLL_AHEAD_H + 1) * H;
-        const blocks = document.querySelectorAll(BLOCK_SELECTOR);
-        for (const b of blocks) {
-          if (b.closest && (b.closest('#__wmt-widget-host') || b.closest('[data-wmt-ignore]'))) continue;
-          try {
-            const rect = b.getBoundingClientRect();
-            if (rect.bottom >= topBound && rect.top <= bottomBound) {
-              scrollSession.readyBlocks.add(b);
-            }
-          } catch {}
-        }
-      }
-      scheduleScrollFlush();
-    };
     window.addEventListener('scroll', scrollSession.scrollListener, { passive: true });
 
-    // MutationObserver to gather newly added blocks (ignoring detached) + debounce
+    // Detect nested scroll roots: maximum 2 secondary roots
+    const candidateRoots = document.querySelectorAll('div, section, main, article');
+    let secondaryRootsCount = 0;
+    for (const el of candidateRoots) {
+      if (secondaryRootsCount >= 2) break;
+      if (isIgnoredElement(el)) continue;
+      try {
+        const cs = window.getComputedStyle(el);
+        if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight + 50) {
+          const secObserver = createBlockIntersectionObserver(el);
+          for (const cb of el.querySelectorAll(BLOCK_SELECTOR)) {
+            if (!isIgnoredElement(cb)) secObserver.observe(cb);
+          }
+          scrollSession.secondaryObservers.push(secObserver);
+          if (typeof el.addEventListener === 'function') {
+            el.addEventListener('scroll', scrollSession.scrollListener, { passive: true });
+            scrollSession.secondaryScrollRoots.push(el);
+          }
+          secondaryRootsCount++;
+        }
+      } catch {}
+    }
+
+    // MutationObserver to gather newly added blocks/text nodes (ignoring widget & data-wmt-ignore)
     scrollSession.mutationObserver = new MutationObserver((mutations) => {
       let hasNew = false;
       for (const m of mutations) {
         for (const node of m.addedNodes) {
           if (node.nodeType === 1) {
-            if (node.id === '__wmt-widget-host' || (node.hasAttribute && node.hasAttribute('data-wmt-ignore'))) continue;
+            if (isIgnoredElement(node)) continue;
             scrollSession.readyBlocks.add(node);
-            scrollSession.domSweepNeeded = true;
             if (node.matches && node.matches(BLOCK_SELECTOR)) {
               scrollSession.mainObserver?.observe(node);
             }
             if (node.querySelectorAll) {
-              const sub = node.querySelectorAll(BLOCK_SELECTOR);
-              for (const s of sub) {
-                scrollSession.mainObserver?.observe(s);
+              for (const s of node.querySelectorAll(BLOCK_SELECTOR)) {
+                if (!isIgnoredElement(s)) scrollSession.mainObserver?.observe(s);
               }
             }
+            hasNew = true;
+          } else if (node.nodeType === 3) {
+            const parent = node.parentElement;
+            if (!parent || !node.nodeValue || !/\S/.test(node.nodeValue) || isIgnoredElement(parent)) continue;
+            scrollSession.readyBlocks.add(parent);
             hasNew = true;
           }
         }
@@ -1177,56 +1105,37 @@
   }
 
   function stopScrollFollowSession(updateStatus = true) {
-    if (scrollSession.mainObserver) {
-      scrollSession.mainObserver.disconnect();
-      scrollSession.mainObserver = null;
-    }
-    for (const obs of scrollSession.secondaryObservers) {
-      obs.disconnect();
-    }
+    if (scrollSession.mainObserver) { scrollSession.mainObserver.disconnect(); scrollSession.mainObserver = null; }
+    for (const obs of scrollSession.secondaryObservers) obs.disconnect();
     scrollSession.secondaryObservers = [];
-    if (scrollSession.mutationObserver) {
-      scrollSession.mutationObserver.disconnect();
-      scrollSession.mutationObserver = null;
+    if (scrollSession.scrollListener && Array.isArray(scrollSession.secondaryScrollRoots)) {
+      for (const el of scrollSession.secondaryScrollRoots) {
+        try { el.removeEventListener('scroll', scrollSession.scrollListener); } catch {}
+      }
     }
-    if (scrollSession.scrollListener) {
-      window.removeEventListener('scroll', scrollSession.scrollListener);
-      scrollSession.scrollListener = null;
-    }
-    if (scrollSession.scrollRaf) {
-      try { cancelAnimationFrame(scrollSession.scrollRaf); } catch {}
-      scrollSession.scrollRaf = null;
-    }
-    if (scrollSession.debounceTimer) {
-      clearTimeout(scrollSession.debounceTimer);
-      scrollSession.debounceTimer = null;
-    }
-    if (scrollSession.retryTimer) {
-      clearTimeout(scrollSession.retryTimer);
-      scrollSession.retryTimer = null;
-    }
-    if (scrollSession.sweepTimer) {
-      cancelSweepYield(scrollSession.sweepTimer);
-      scrollSession.sweepTimer = null;
-    }
-    if (scrollSession.flushTimer) {
-      cancelSweepYield(scrollSession.flushTimer);
-      scrollSession.flushTimer = null;
-    }
+    scrollSession.secondaryScrollRoots = [];
+    if (scrollSession.mutationObserver) { scrollSession.mutationObserver.disconnect(); scrollSession.mutationObserver = null; }
+    if (scrollSession.scrollListener) { window.removeEventListener('scroll', scrollSession.scrollListener); scrollSession.scrollListener = null; }
+    if (scrollSession.scrollRaf) { try { cancelAnimationFrame(scrollSession.scrollRaf); } catch {} scrollSession.scrollRaf = null; }
+    if (scrollSession.debounceTimer) { clearTimeout(scrollSession.debounceTimer); scrollSession.debounceTimer = null; }
+    if (scrollSession.retryTimer) { clearTimeout(scrollSession.retryTimer); scrollSession.retryTimer = null; }
+    if (scrollSession.sweepTimer) { cancelSweepYield(scrollSession.sweepTimer); scrollSession.sweepTimer = null; }
+    if (scrollSession.flushTimer) { cancelSweepYield(scrollSession.flushTimer); scrollSession.flushTimer = null; }
+    if (scrollSession.watchdogTimer) { clearTimeout(scrollSession.watchdogTimer); scrollSession.watchdogTimer = null; }
     scrollSession.flushBlockWalker = null;
     scrollSession.flushCurrentBlock = null;
     scrollSession.followUpDomWalker = null;
     scrollSession.followUpConsecutivePastBottom = 0;
+    scrollSession.followUpTotalScanned = 0;
     scrollSession.domSweepNeeded = false;
     scrollSession.overflowWarned = false;
-    if (scrollSession.flushSeenRecIds) {
-      scrollSession.flushSeenRecIds.clear();
-    }
+    if (scrollSession.flushSeenRecIds) scrollSession.flushSeenRecIds.clear();
     scrollSession.overflowQueue = [];
     if (scrollSession.queuedIds) scrollSession.queuedIds.clear();
     scrollSession.sweepActive = false;
     scrollSession.sweepYieldCount = 0;
     scrollSession.readyBlocks.clear();
+    if (scrollSession.collectedIds) scrollSession.collectedIds.clear();
     scrollSession.blockedIds.clear();
     scrollSession.failedIds.clear();
     if (scrollSession.abortedIds) scrollSession.abortedIds.clear();
@@ -1239,10 +1148,6 @@
       scrollSession.runConfig.primaryModel = null;
     }
     scrollSession.settings = {};
-    if (scrollSession.watchdogTimer) {
-      clearTimeout(scrollSession.watchdogTimer);
-      scrollSession.watchdogTimer = null;
-    }
     scrollSession.watchdogRounds = 0;
     scrollSession.watchdogLastApplied = 0;
     scrollSession.active = false;

@@ -13,6 +13,7 @@ export function createIncrementalResultsParser() {
   let buffer = '';
   let fenceStripped = false;
   let arrayStarted = false;
+  let arrayEnded = false;
   let itemStart = -1;
   let scannedUpTo = 0;
   let depth = 0;
@@ -105,8 +106,9 @@ export function createIncrementalResultsParser() {
         continue;
       }
       if (ch === ']' && depth === 0) {
-        // End of results array: drop the consumed prefix, keep the tail
-        buffer = buffer.slice(i + 1);
+        // End of results array: stop scanning any trailing metadata/text
+        arrayEnded = true;
+        buffer = '';
         itemStart = -1;
         scannedUpTo = 0;
         return done;
@@ -139,12 +141,15 @@ export function createIncrementalResultsParser() {
   return {
     // Feed one streamed text delta. Returns newly completed valid items.
     push(chunk) {
-      if (!chunk || typeof chunk !== 'string') return [];
+      if (!chunk || typeof chunk !== 'string' || arrayEnded) return [];
       buffer += chunk;
       if (!fenceStripped) {
+        const beforeLen = buffer.length;
         stripLeadingFence();
-        // Only mark done once real content starts (a fence may arrive split)
-        if (/^\s*```/i.test(chunk) || buffer.length > 0) fenceStripped = true;
+        const trimmed = buffer.trimStart();
+        if (buffer.length < beforeLen || (trimmed.length >= 3 && !trimmed.startsWith('```'))) {
+          fenceStripped = true;
+        }
       }
       if (!arrayStarted) {
         if (!tryStartArray()) return [];
@@ -154,10 +159,13 @@ export function createIncrementalResultsParser() {
     // Call when the stream ends. Returns { items, malformed, truncated }.
     // A trailing ``` fence is tolerated; leftover partial item = truncated.
     finish() {
+      if (arrayEnded) {
+        return { items: [...items], malformed, truncated: false };
+      }
       buffer = buffer.replace(/\s*```\s*$/, '');
       const done = arrayStarted ? scanItems() : [];
       void done;
-      const truncated = arrayStarted && (itemStart !== -1 || depth > 0 || inString);
+      const truncated = arrayStarted && !arrayEnded && (itemStart !== -1 || depth > 0 || inString);
       return { items: [...items], malformed, truncated };
     },
     stats() {

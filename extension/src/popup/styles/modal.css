@@ -90,7 +90,19 @@
 }
 
 [data-theme="light"] .log-item-msg {
+  background: #f8fafc;
   color: var(--text-primary);
+  border-left-color: rgba(220, 38, 38, 0.55);
+}
+
+[data-theme="light"] .log-item.is-aborted .log-item-msg {
+  border-left-color: rgba(217, 119, 6, 0.55);
+}
+
+[data-theme="light"] .log-count {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+  color: #475569;
 }
 
 [data-theme="light"] .log-retry-btn {
@@ -99,9 +111,10 @@
   color: var(--accent-blue);
 }
 
-[data-theme="light"] .log-retry-btn:hover {
+[data-theme="light"] .log-retry-btn:hover:not(:disabled) {
   background: #f1f5f9;
   border-color: var(--accent-blue);
+  color: var(--accent-blue-hover);
 }
 
 [data-theme="light"] .btn-icon {
@@ -279,7 +292,7 @@
 
 .rate-limits-hint {
   font-size: 10.5px;
-  color: var(--accent-amber, #e5a50a);
+  color: var(--status-amber);
   line-height: 1.35;
 }
 
@@ -490,6 +503,13 @@
   background: var(--surface-card-hover);
   color: var(--text-primary);
 }
+.modal-close-btn:focus {
+  outline: none;
+}
+.modal-close-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
 .modal-body {
   flex: 1 1 0;
   overflow-y: auto;
@@ -501,6 +521,9 @@
   min-width: 0;
   min-height: 0;
   box-sizing: border-box;
+}
+.modal-body:focus {
+  outline: none;
 }
 
 .modal-body > .section {
@@ -555,7 +578,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding-right: 2px;
+  padding: 2px 4px 2px 0;
 }
 
 /* Slider Controls */
@@ -724,4 +747,37 @@
 
 [data-theme="light"] .consent-points-list {
   color: #475569;
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.18);
+}
+
+[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.34);
+}
+
+[data-theme="light"] .error-banner {
+  background: #fef2f2;
+  border-color: #fecaca;
+  border-left-color: #dc2626;
+  color: #991b1b;
+}
+
+[data-theme="light"] .mini-toggle-slider {
+  background-color: #e2e8f0;
+  border-color: #cbd5e1;
+}
+
+[data-theme="light"] .mini-toggle-slider::before {
+  background-color: #94a3b8;
+}
+
+[data-theme="light"] .auto-site-row-sub {
+  border-top-color: var(--border-hairline);
+}
+
+[data-theme="light"] .modal-body .primary-connect-card,
+[data-theme="light"] .modal-body .fallbacks-card {
+  background: #f8fafc;
 }

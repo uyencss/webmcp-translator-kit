@@ -98,7 +98,8 @@
       const targetMode = message.mode;
       if (targetMode === 'scroll-follow' || targetMode === 'full') {
         epoch++;
-        __wmtFire({ action: 'CANCEL_PENDING', epoch });
+        const modeEpoch = epoch;
+        __wmtFire({ action: 'CANCEL_PENDING', epoch: modeEpoch });
         stopScrollFollowSession(false);
         isTranslating = false;
         activeRunToken++;
@@ -107,37 +108,26 @@
         lastTranslateStatus.mode = targetMode;
 
         if (!__wmtHalted && __wmtValidContext()) {
-          if (targetMode === 'scroll-follow') {
-            try {
-              chrome.runtime.sendMessage({ action: 'WIDGET_GET_STATE' }, (st) => {
-                try {
-                  if (chrome.runtime && chrome.runtime.lastError) {
-                    if (/extension context invalidated|context invalidated/i.test(chrome.runtime.lastError.message || '')) { __wmtHaltStale(); return; }
-                    return;
-                  }
-                } catch (e) { if (__wmtInvalidatedErr(e)) { __wmtHaltStale(); return; } return; }
-                if (st && st.effective === 'on') {
-                  startScrollFollowSession(st);
+          try {
+            chrome.runtime.sendMessage({ action: 'WIDGET_GET_STATE' }, (st) => {
+              try {
+                if (chrome.runtime && chrome.runtime.lastError) {
+                  if (/extension context invalidated|context invalidated/i.test(chrome.runtime.lastError.message || '')) { __wmtHaltStale(); return; }
+                  return;
                 }
-              });
-            } catch (e) { if (__wmtInvalidatedErr(e)) __wmtHaltStale(); }
-          } else if (targetMode === 'full') {
-            try {
-              chrome.runtime.sendMessage({ action: 'WIDGET_GET_STATE' }, (st) => {
-                try {
-                  if (chrome.runtime && chrome.runtime.lastError) {
-                    if (/extension context invalidated|context invalidated/i.test(chrome.runtime.lastError.message || '')) { __wmtHaltStale(); return; }
-                    return;
-                  }
-                } catch (e) { if (__wmtInvalidatedErr(e)) { __wmtHaltStale(); return; } return; }
-                if (st && st.effective === 'on') {
+              } catch (e) { if (__wmtInvalidatedErr(e)) { __wmtHaltStale(); return; } return; }
+              if (__wmtHalted || epoch !== modeEpoch || currentMode !== targetMode) return;
+              if (st && st.effective === 'on' && st.dataConsentAccepted === true && st.permission === true && st.hasKey === true) {
+                if (targetMode === 'scroll-follow') {
+                  startScrollFollowSession(st);
+                } else {
                   executeTranslation(st).catch((e) => {
                     if (__wmtInvalidatedErr(e)) __wmtHaltStale();
                   });
                 }
-              });
-            } catch (e) { if (__wmtInvalidatedErr(e)) __wmtHaltStale(); }
-          }
+              }
+            });
+          } catch (e) { if (__wmtInvalidatedErr(e)) __wmtHaltStale(); }
         }
 
         sendResponse({
@@ -204,6 +194,12 @@
           return false;
         }
         restoreKept.set(rec.id, rec);
+        if (scrollSession.failedIds && scrollSession.failedIds.has(rec.id)) {
+          scrollSession.failedIds.delete(rec.id);
+          if (lastTranslateStatus.totalFailed > 0) {
+            lastTranslateStatus.totalFailed--;
+          }
+        }
         if (currentMode === 'scroll-follow') {
           if (scrollSession.collectedIds) scrollSession.collectedIds.add(rec.id);
           else lastTranslateStatus.totalCollected++;
@@ -292,6 +288,10 @@
         autoStartTimer = null;
       }
       autoStarting = false;
+      stopScrollFollowSession(false);
+      isTranslating = false;
+      activeRunToken++;
+      pendingSet.clear();
       updateFabBusy();
       epoch++;
       __wmtFire({ action: 'CANCEL_PENDING', epoch, reason: 'pagehide' });

@@ -19,6 +19,7 @@
   --text-primary: #f4f4f5;
   --text-secondary: #a1a1aa;
   --text-muted: #71717a;
+  --text-warning: #fcd34d;
 
   --accent-blue: #3b82f6;
   --accent-blue-hover: #2563eb;
@@ -73,6 +74,7 @@ html[data-fontscale="lg"] {
   --text-primary: #0f172a;
   --text-secondary: #475569;
   --text-muted: #64748b;
+  --text-warning: #92400e;
 
   --accent-blue: #2563eb;
   --accent-blue-hover: #1d4ed8;

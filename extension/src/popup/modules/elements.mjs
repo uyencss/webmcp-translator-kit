@@ -31,8 +31,10 @@ export function getPopupElements(doc = (typeof document !== 'undefined' ? docume
     statusText: byId('status-text'),
     statusDetail: byId('status-detail'),
     btnTranslate: byId('btn-translate'),
+    btnTranslateText: byId('btn-translate-text'),
     btnRestore: byId('btn-restore'),
     keyAccessBanner: byId('key-access-banner'),
+    configVersionText: byId('config-version-text'),
     footerStatusSummary: byId('footer-status-summary'),
 
     tabList: qs('.tab-list[role="tablist"]'),
@@ -86,11 +88,6 @@ export function getPopupElements(doc = (typeof document !== 'undefined' ? docume
 
     selectSrcLang: byId('select-src-lang'),
     selectTgtLang: byId('select-tgt-lang'),
-    siteOriginBadge: byId('site-origin-badge'),
-    toggleSiteConsent: byId('toggle-site-consent'),
-    btnOverrideInherit: byId('btn-override-inherit'),
-    btnOverrideOn: byId('btn-override-on'),
-    btnOverrideOff: byId('btn-override-off'),
     checkboxWidgetVisible: byId('checkbox-widget-visible'),
     checkboxWidgetVisibleAppearance: byId('checkbox-widget-visible-appearance'),
 

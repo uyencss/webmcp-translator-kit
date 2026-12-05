@@ -1,21 +1,17 @@
 // WebMCP Translator Kit — Popup Logic (Taste-Skill Redesign)
 // Contract Version: webmcp-translator-contract/1
 
-import { normalizeOrigin, isLoopbackHost, isTailscaleHost, isSecureOrLoopbackBaseURL } from './consent.mjs';
+import { isSecureOrLoopbackBaseURL } from './consent.mjs';
 import {
   normalizeBaseURLKey,
-  clampTabMaxBatches,
-  clampSiteMaxBatches,
-  clampProviderConcurrency,
+  RATE_LIMIT_BOUNDS,
   clampFabSize,
-  normalizeFabMascot,
-  buildExportConfig,
   parseImportConfig,
   isDataConsentAccepted,
   CURRENT_DATA_CONSENT_VERSION
 } from './settings.mjs';
-import { t, SUPPORTED_UI_LOCALES } from './i18n.mjs';
-import { LANGS, SOURCE_LANGS, TARGET_LANGS, getLanguageLabel } from './languages.mjs';
+import { t } from './i18n.mjs';
+import { SOURCE_LANGS, TARGET_LANGS, getLanguageLabel } from './languages.mjs';
 
 export const DEFAULT_MODEL = 'ag/gemini-3.1-pro-low';
 export const RECOMMENDED_MODELS = [
@@ -25,27 +21,26 @@ export const RECOMMENDED_MODELS = [
   'ag/gemini-4-hydrogen-low'
 ];
 
-import { buildExportPayload, executeExportConfig, saveKeysFromInputs, handleDeleteApiKey } from './popup/modules/config-io.mjs';
-import { computePrivacyNoteState, evaluateAutoConsentWarningBranch } from './popup/modules/consent-banner.mjs';
+import { buildExportPayload, executeExportConfig, saveKeysFromInputs } from './popup/modules/config-io.mjs';
 import { setBackgroundInertState, isElementVisibleAndInteractable, trapFocusInModal, getFocusableElementsWithin, configureModalPanels, setupModalAndMenuTriggers } from './popup/modules/modal.mjs';
-import { resolveFavKey, getScopedFavorites, filterAvailableModelsToAdd, MAX_FAVORITES_PER_SCOPE } from './popup/modules/models-manager.mjs';
+import { resolveFavKey, getScopedFavorites, filterAvailableModelsToAdd } from './popup/modules/models-manager.mjs';
 import { setupMascotPicker } from './popup/modules/mascot-picker.mjs';
-import { buildRateLimitsConfig, clampRateLimitTunables, collectCleanFallbacks as collectCleanFallbacksModule } from './popup/modules/state.mjs';
+import { attachRateLimitsToPatch, collectCleanFallbacks as collectCleanFallbacksModule, createAutosaveIdleTracker } from './popup/modules/state.mjs';
 import { renderFallbackList } from './popup/modules/fallback-rows.mjs';
 import { renderAutoSitesList } from './popup/modules/rules-manager.mjs';
-import { showAutoSiteError as showAutoSiteErrorModule, hideAutoSiteError as hideAutoSiteErrorModule, enableSiteForOrigin as enableSiteForOriginModule, refreshSiteDots as refreshSiteDotsModule, commitAutoSite as commitAutoSiteModule, openDraftAutoSite as openDraftAutoSiteModule, createAutoSiteCallbacks } from './popup/modules/auto-sites-controller.mjs';
-import { formatElapsed as formatElapsedModule, formatDetail as formatDetailModule, resolveStatusPresentation } from './popup/modules/telemetry.mjs';
+import { createAutoSitePanelController } from './popup/modules/auto-sites-controller.mjs';
+import { formatElapsed as formatElapsedModule, formatDetail as formatDetailModule, resolveStatusPresentation, buildStatusErrorPayload, pollTranslatingQueueStatus } from './popup/modules/telemetry.mjs';
 import { applyTheme as applyThemeModule, applyFontScale as applyFontScaleModule, applyUiLocale as applyUiLocaleModule, renderLocalizedElements } from './popup/modules/theme-manager.mjs';
 import { getPopupElements } from './popup/modules/elements.mjs';
-import { populateModelSelect, populateAllModelDropdowns, handleListModelsResponse } from './popup/modules/models-view.mjs';
+import { populateModelSelect, populateAllModelDropdowns, handleListModelsResponse, updateFallbackStarButton } from './popup/modules/models-view.mjs';
 import { renderFavoritesView, handleAddFavoriteAction } from './popup/modules/favorites-view.mjs';
 import { resolveActiveTab as resolveActiveTabModule, evaluateActionReadinessHelper } from './popup/modules/tab-readiness.mjs';
-import { setupTabConsentControls } from './popup/modules/tab-consent-controller.mjs';
 import { createRateLimitsController } from './popup/modules/rate-limits-controller.mjs';
-import { getBaseOrigin as getBaseOriginModule, ensureBaseUrlPermission as ensureBaseUrlPermissionModule, refreshBasePermState as refreshBasePermStateModule, updatePrivacyNote as updatePrivacyNoteModule, updateAutoConsentWarningBanner as updateAutoConsentWarningBannerModule } from './popup/modules/host-permission-manager.mjs';
+import { ensureBaseUrlPermission as ensureBaseUrlPermissionModule, refreshBasePermState as refreshBasePermStateModule, updatePrivacyNote as updatePrivacyNoteModule, updateAutoConsentWarningBanner as updateAutoConsentWarningBannerModule } from './popup/modules/host-permission-manager.mjs';
 import { broadcastWidgetPresentationState } from './popup/modules/widget-broadcast.mjs';
-import { handleTranslatePage, handleRestorePage } from './popup/modules/page-actions.mjs';
-import { renderLogEntryItem } from './popup/modules/log-view.mjs';
+import { clearErrorLogs, deduplicateLogEntries, fetchErrorLogEntries, isRetryableLogCode, renderEmptyLogState, renderLogEntryItem } from './popup/modules/log-view.mjs';
+import { getAppVersion, sendRuntimeMessage, setConfigToastMessage, resolveModalOpener, handleRovingTabKeydown, exposeWindowHelpers, removeFallbackEntry } from './popup/modules/log-modal-controller.mjs';
+import { hydrateSettingsInputs, wirePopupFormControls } from './popup/modules/settings-controller.mjs';
 import { SVG_ICONS } from './popup/modules/icons.mjs';
 
 export { buildExportPayload };
@@ -61,63 +56,47 @@ if (typeof document !== 'undefined') {
     if (document.body) {
       document.body.classList.remove('modal-open');
     }
+  const elements = getPopupElements(document);
   const {
-    statusStrip, statusIcon, statusText, statusDetail, btnTranslate, btnRestore, keyAccessBanner,
-    footerStatusSummary, tabList, tabButtons, tabPanels, logList, btnClearLog, bannerAutoConsentWarning,
-    bannerAutoWarningText, btnBannerEnableSite, btnBannerEnableSiteText, bannerConsentUnknown,
-    bannerConsentUnknownText, btnConsentRetry, btnConsentRetryText, privacyNote, tabpanelConsent,
+    statusStrip, statusIcon, statusText, btnTranslate, btnTranslateText, btnRestore, keyAccessBanner,
+    configVersionText, footerStatusSummary, tabList, tabButtons, tabPanels, logList, btnClearLog,
+    bannerConsentUnknown, bannerConsentUnknownText, btnConsentRetry, btnConsentRetryText, privacyNote,
     btnConsentAccept, btnConsentDecline, selectUiLocale, selectTheme, selectUiFontScale, btnHeaderMenu,
     menuOverlay, menuBackdrop, menuItemConfig, menuItemLog, menuItemExport, menuItemImport,
     modalOverlay, modalBackdrop, modalTitle, modalCloseBtn, btnExportConfigConnect, btnImportConfigConnect,
     inputImportConfigConnect, inputImportConfig, checkboxExportKeys, inputFabSize, fabSizeValue,
     btnResetFabSize, mascotSelectorGrid, selectFabMascot, selectSrcLang, selectTgtLang,
-    siteOriginBadge, toggleSiteConsent, btnOverrideInherit, btnOverrideOn, btnOverrideOff,
-    checkboxWidgetVisible, checkboxWidgetVisibleAppearance, saveStateEl, saveDotEl, btnAddCurrentSite, autoSiteError, autoSitesList,
-    inputBaseUrl, btnBasePerm, inputApiKey, btnToggleKey, btnDeleteKey, keyStatusIndicator, selectModel,
+    checkboxWidgetVisible, checkboxWidgetVisibleAppearance,
+    inputBaseUrl, btnBasePerm, inputApiKey, keyStatusIndicator, selectModel,
     btnToggleFavorite, btnRefreshModels, btnAddFallback, fallbackListEl, configMessageConnect,
     inputRateTab, inputRateSite, inputRateConcurrency, rateLimitsHint, subtabNav, subtabButtons,
     configSubpanels, checkboxFavoritesOnly, favoritesSectionTitle, favoritesCountBadge, selectAddFavorite,
-    inputAddFavorite, btnAddFavorite, favoritesAddHint, favoritesEmptyHint, favoritesList, configMessageFavorites
-  } = getPopupElements(document);
+    btnAddFavorite, favoritesAddHint, favoritesEmptyHint, favoritesList, configMessageFavorites
+  } = elements;
+
+  const appVersion = getAppVersion();
+  if (configVersionText) configVersionText.textContent = appVersion;
 
   // Application State
   let activeTab = null;
   let hasStoredKey = false;
   let fallbackKeyPresence = {};
   let pollInterval = null;
-
-  let currentConsent = {
-    siteOrigin: null,
-    siteEnabled: false,
-    tabOverride: null,
-    effective: 'off',
-    authoritative: false
-  };
-
+  let currentConsent = { siteOrigin: null, siteEnabled: false, tabOverride: null, effective: 'off', authoritative: false };
   let savedSettings = {};
   let discoveredModels = [];
   // Favorites are scoped per provider Base URL (normalized scheme/host,
-  // preserved path+port; never keyed by API key). The map is the single
-  // source of truth; the primary list is always read from its bucket.
+  // preserved path+port; never keyed by API key).
   let favoriteModelsByBaseURL = {};
-  let lastFavKey = null; // displayed primary scope; null = Base URL invalid
-  let fallbacks = []; // Array of { id, model, baseURL?: string }
+  let lastFavKey = null;
+  let fallbacks = [];
   let autoTranslateSites = [];
   let currentMode = 'scroll-follow';
   let activeTabNav = 'tab-translate';
   let currentUiLocale = 'vi';
-  let currentTheme = 'dark';
-  let currentFontScale = 'md';
 
-  function applyTheme(theme) {
-    const th = applyThemeModule(theme, selectTheme);
-    currentTheme = th;
-  }
-
-  function applyFontScale(scale) {
-    const sc = applyFontScaleModule(scale, selectUiFontScale);
-    currentFontScale = sc;
-  }
+  function applyTheme(theme) { applyThemeModule(theme, selectTheme); }
+  function applyFontScale(scale) { applyFontScaleModule(scale, selectUiFontScale); }
 
   function applyUiLocale(locale) {
     applyUiLocaleModule(locale, selectUiLocale, (loc) => {
@@ -189,7 +168,7 @@ if (typeof document !== 'undefined') {
   let importInProgress = false;
   let favoriteWriteInFlight = false;
   let favoriteWriteQueue = Promise.resolve();
-  const autosaveIdleWaiters = [];
+  const autosaveIdle = createAutosaveIdleTracker();
 
   // Key Access Banner (Safety fail-closed)
   function showKeyAccessBanner() {
@@ -234,41 +213,15 @@ if (typeof document !== 'undefined') {
       if (showProgress && data && typeof data.totalCollected === 'number' && data.totalCollected > 0) {
         const fApplied = Math.min(data.totalApplied || 0, data.totalCollected);
         const fFailed = (typeof data.totalFailed === 'number' && data.totalFailed > 0) ? ' ' + t(currentUiLocale, 'status_failed_count', { count: data.totalFailed }) : '';
-        footerStatusSummary.textContent = `v0.1.2 · ${fApplied}/${data.totalCollected}${fFailed}`;
+        footerStatusSummary.textContent = `${appVersion} · ${fApplied}/${data.totalCollected}${fFailed}`;
       } else {
-        footerStatusSummary.textContent = 'v0.1.2';
+        footerStatusSummary.textContent = appVersion;
       }
     }
   }
 
-  // Toast / Status Message Helpers
-  function setConfigMsg(targetEl, msg, isError = false) {
-    if (!targetEl) return;
-    targetEl.textContent = msg;
-    targetEl.className = 'config-message ' + (isError ? 'error' : 'success');
-    setTimeout(() => { if (targetEl.textContent === msg) targetEl.textContent = ''; }, 4000);
-  }
-
-  // Promise wrapper for runtime messages
-  function sendMsg(message) {
-    return new Promise((resolve) => {
-      try {
-        chrome.runtime.sendMessage(message, (response) => {
-          const err = chrome.runtime.lastError;
-          resolve(err ? { error: { code: 'RUNTIME_MESSAGE_FAILED', message: err.message || 'Extension message failed' } } : response);
-        });
-      } catch (err) {
-        resolve({ error: { code: 'ERROR', message: String((err && err.message) || err) } });
-      }
-    });
-  }
-
-  // Autosave indicator state
-  function setSaveState(state, title) {
-    if (!saveStateEl) return;
-    saveStateEl.dataset.state = state;
-    saveStateEl.title = title || (state === 'saved' ? t(currentUiLocale, 'save_saved') : state === 'saving' ? t(currentUiLocale, 'save_saving') : state === 'error' ? t(currentUiLocale, 'save_error') : t(currentUiLocale, 'save_default'));
-  }
+  function setConfigMsg(targetEl, msg, isError = false) { setConfigToastMessage(targetEl, msg, isError); }
+  function sendMsg(message) { return sendRuntimeMessage(message); }
 
   function collectCleanFallbacks() {
     return collectCleanFallbacksModule({ fallbacks, doc: document, isSecureOrLoopbackBaseURL, currentUiLocale, t, DEFAULT_MODEL });
@@ -304,49 +257,20 @@ if (typeof document !== 'undefined') {
       autoTranslateSites: JSON.parse(JSON.stringify(autoTranslateSites))
     };
     if (rawUrl) patch.baseURL = rawUrl;
-
-    if (inputRateTab || inputRateSite || inputRateConcurrency) {
-      const rlConfig = buildRateLimitsConfig({
-        tabBatches: inputRateTab ? inputRateTab.value : (savedSettings.rateLimits?.tab?.maxBatches || 4),
-        siteBatches: inputRateSite ? inputRateSite.value : (savedSettings.rateLimits?.site?.maxBatches || 12),
-        concurrency: inputRateConcurrency ? inputRateConcurrency.value : (savedSettings.providerConcurrency || 2),
-        savedLimits: savedSettings.rateLimits
-      });
-      patch.providerConcurrency = rlConfig.providerConcurrency;
-      patch.rateLimits = rlConfig.rateLimits;
-    }
-
+    attachRateLimitsToPatch(patch, { inputRateTab, inputRateSite, inputRateConcurrency, savedSettings });
     return { patch, error: null };
   }
 
   // Autosave: persist every UI change to storage (debounced for typing).
-  // Host permission requests NEVER happen here (no gesture) — they live in
-  // explicit buttons (site toggle, + Current page, base shield, Translate).
   function getSettingsNotLoadedMsg() { return t(currentUiLocale, 'err_settings_not_loaded'); }
-
-  function waitForAutosaveIdle() {
-    if (!autosaveInFlight) return Promise.resolve();
-    return new Promise(resolve => autosaveIdleWaiters.push(resolve));
-  }
-
-  function notifyAutosaveIdleWaiters() {
-    if (autosaveInFlight) return;
-    autosaveIdleWaiters.splice(0).forEach(resolve => resolve());
-  }
-
-  async function quiesceAutosave() {
-    let hadPendingTimer = Boolean(autosaveTimer);
-    if (autosaveTimer) {
-      clearTimeout(autosaveTimer);
-      autosaveTimer = null;
-    }
-    await waitForAutosaveIdle();
-    if (autosaveTimer) {
-      clearTimeout(autosaveTimer);
-      autosaveTimer = null;
-      hadPendingTimer = true;
-    }
-    return hadPendingTimer;
+  function waitForAutosaveIdle() { return autosaveIdle.waitForIdle(() => autosaveInFlight); }
+  function notifyAutosaveIdleWaiters() { autosaveIdle.notifyIdle(() => autosaveInFlight); }
+  function quiesceAutosave() {
+    return autosaveIdle.quiesce({
+      getTimer: () => autosaveTimer,
+      clearTimer: () => { clearTimeout(autosaveTimer); autosaveTimer = null; },
+      isInFlight: () => autosaveInFlight
+    });
   }
 
   function saveFavoriteToggle(scopeKey, model, favorite) {
@@ -411,11 +335,9 @@ if (typeof document !== 'undefined') {
       autosaveTimer = null;
     }
     autosaveInFlight = true;
-    setSaveState('saving');
     try {
       const { patch, error } = collectSettingsPatch();
       if (error) {
-        setSaveState('error', error);
         setConfigMsg(configMessageConnect, error, true);
         return;
       }
@@ -432,12 +354,10 @@ if (typeof document !== 'undefined') {
         keyStatusIndicator, onPrimaryStored: () => { hasStoredKey = true; }
       });
 
-      setSaveState('saved');
       evaluateActionReadiness();
       if (inputBaseUrl) refreshBasePermState();
     } catch (err) {
       const msg = (err && err.message) || t(currentUiLocale, 'err_save_settings_failed');
-      setSaveState('error', msg);
       setConfigMsg(configMessageConnect, msg, true);
     } finally {
       autosaveInFlight = false;
@@ -451,7 +371,6 @@ if (typeof document !== 'undefined') {
 
   function markDirty() {
     if (importInProgress || !settingsLoaded) return;
-    setSaveState('saving');
     if (autosaveTimer) clearTimeout(autosaveTimer);
     autosaveTimer = setTimeout(() => {
       autosaveTimer = null;
@@ -460,21 +379,18 @@ if (typeof document !== 'undefined') {
   }
 
   // Settings Menu & Modal Controller
-  let activeModal = null; // 'config' | 'log' | null
+  let activeModal = null; // 'config' | 'log' | 'consent' | null
   let modalOpenerEl = null;
 
-  function isModalOpen() {
-    return Boolean(modalOverlay && modalOverlay.style.display !== 'none');
-  }
+  function isModalOpen() { return Boolean(modalOverlay && modalOverlay.style.display !== 'none'); }
 
   function setBackgroundInert(inert) {
-    const backgroundElements = [
+    setBackgroundInertState(inert, [
       document.querySelector('.header'),
       document.getElementById('tabpanel-translate'),
       document.getElementById('tabpanel-auto'),
       document.querySelector('.footer')
-    ].filter(Boolean);
-    setBackgroundInertState(inert, backgroundElements);
+    ].filter(Boolean));
   }
 
   function isElementVisibleAndEnabled(el) {
@@ -489,34 +405,16 @@ if (typeof document !== 'undefined') {
     if (isElementVisibleAndEnabled(modalOpenerEl)) {
       try {
         modalOpenerEl.focus();
-        if (typeof document !== 'undefined' && document && 'activeElement' in document) {
-          if (document.activeElement === modalOpenerEl) {
-            focusSucceeded = true;
-          }
-        } else {
-          focusSucceeded = true;
-        }
-      } catch {
-        focusSucceeded = false;
-      }
+        focusSucceeded = !('activeElement' in document) || document.activeElement === modalOpenerEl;
+      } catch { focusSucceeded = false; }
     }
-
-    if (!focusSucceeded) {
-      if (btnHeaderMenu && typeof btnHeaderMenu.focus === 'function') {
-        try {
-          btnHeaderMenu.focus();
-        } catch {}
-      }
+    if (!focusSucceeded && btnHeaderMenu && typeof btnHeaderMenu.focus === 'function') {
+      try { btnHeaderMenu.focus(); } catch {}
     }
   }
 
-  function getModalFocusableElements() {
-    return isModalOpen() ? getFocusableElementsWithin(modalOverlay) : [];
-  }
-
-  function handleModalFocusTrap(e) {
-    trapFocusInModal(e, modalOverlay, modalCloseBtn);
-  }
+  function getModalFocusableElements() { return isModalOpen() ? getFocusableElementsWithin(modalOverlay) : []; }
+  function handleModalFocusTrap(e) { trapFocusInModal(e, modalOverlay, modalCloseBtn); }
 
   function openMenu() {
     if (!menuOverlay) return;
@@ -537,46 +435,31 @@ if (typeof document !== 'undefined') {
   }
 
   function toggleMenu() {
-    if (menuOverlay && menuOverlay.style.display !== 'none') {
-      closeMenu();
-    } else {
-      openMenu();
-    }
+    if (menuOverlay && menuOverlay.style.display !== 'none') closeMenu();
+    else openMenu();
   }
 
   function openModal(modalType, options = {}) {
     const isAlreadyOpen = isModalOpen() || Boolean(activeModal);
     if (!isAlreadyOpen || !modalOpenerEl) {
-      if (options && options.opener && (!modalOverlay || (options.opener !== modalOverlay && (typeof modalOverlay.contains !== 'function' || !modalOverlay.contains(options.opener))))) {
-        modalOpenerEl = options.opener;
-      } else if (document.activeElement && document.activeElement !== document.body && (!menuOverlay || (typeof menuOverlay.contains === 'function' ? !menuOverlay.contains(document.activeElement) : true)) && (!modalOverlay || (typeof modalOverlay.contains === 'function' ? !modalOverlay.contains(document.activeElement) : true))) {
-        modalOpenerEl = document.activeElement;
-      } else {
-        modalOpenerEl = btnHeaderMenu;
-      }
+      modalOpenerEl = resolveModalOpener(options, { modalOverlay, menuOverlay, btnHeaderMenu });
     }
-
     closeMenu();
     if (!modalOverlay) return;
     activeModal = modalType;
     modalOverlay.style.display = 'flex';
     modalOverlay.setAttribute('aria-hidden', 'false');
-    if (document.body) {
-      document.body.classList.add('modal-open');
-    }
+    if (document.body) document.body.classList.add('modal-open');
     setBackgroundInert(true);
 
     if (!configureModalPanels(modalType, { tabPanels, modalTitle, currentUiLocale, t, loadErrorLog, options, closeModal })) {
       return;
     }
-
     if (modalCloseBtn) modalCloseBtn.focus();
   }
 
   function closeModal() {
-    if (document.body) {
-      document.body.classList.remove('modal-open');
-    }
+    if (document.body) document.body.classList.remove('modal-open');
     if (!modalOverlay) return;
     activeModal = null;
     modalOverlay.style.display = 'none';
@@ -585,23 +468,14 @@ if (typeof document !== 'undefined') {
     if (tabPanels['tab-config']) tabPanels['tab-config'].classList.add('hidden');
     if (tabPanels['tab-log']) tabPanels['tab-log'].classList.add('hidden');
     if (tabPanels['tab-consent']) tabPanels['tab-consent'].classList.add('hidden');
-    if (activeTabNav === 'tab-config' || activeTabNav === 'tab-log') {
-      switchTab('tab-translate');
-    }
+    if (activeTabNav === 'tab-config' || activeTabNav === 'tab-log') switchTab('tab-translate');
     restoreFocusAfterModal();
     modalOpenerEl = null;
   }
 
   async function triggerExportConfig() {
-    const options = arguments[0] || {};
-    return executeExportConfig(options, {
-      checkboxExportKeys,
-      savedSettings,
-      inputApiKey,
-      hasStoredKey,
-      currentUiLocale,
-      t,
-      updateStatus
+    return executeExportConfig(arguments[0] || {}, {
+      checkboxExportKeys, savedSettings, inputApiKey, hasStoredKey, currentUiLocale, t, updateStatus
     });
   }
 
@@ -672,6 +546,7 @@ if (typeof document !== 'undefined') {
         evaluateActionReadiness();
       }
       if (inputImportConfigConnect) inputImportConfigConnect.value = '';
+      if (inputImportConfig) inputImportConfig.value = '';
     }
   }
 
@@ -683,63 +558,41 @@ if (typeof document !== 'undefined') {
     const currentMascot = selectFabMascot ? selectFabMascot.value : 'default';
     const currentSize = inputFabSize ? (parseFloat(inputFabSize.value) || 1.0) : 1.0;
     broadcastWidgetPresentationState({
-      selectFabMascot,
-      inputFabSize,
-      selectTheme,
-      currentUiLocale,
-      patch: {
-        isPresentation: true,
-        fabMascot: currentMascot,
-        fabSize: currentSize,
-        ...patch
-      }
+      selectFabMascot, inputFabSize, selectTheme, currentUiLocale,
+      patch: { isPresentation: true, fabMascot: currentMascot, fabSize: currentSize, ...patch }
     });
   }
 
   const mascotPicker = setupMascotPicker({
-    mascotSelectorGrid,
-    selectFabMascot,
-    inputFabSize,
-    fabSizeValue,
-    btnResetFabSize,
+    mascotSelectorGrid, selectFabMascot, inputFabSize, fabSizeValue, btnResetFabSize,
     onPresentationChange: (opts) => broadcastWidgetPresentation(opts),
-    onDirty: () => {
-      markDirty();
-    },
+    onDirty: () => markDirty(),
     attachListeners: false
   });
-
-  function updateFabSizeDisplay(val, options = {}) {
-    mascotPicker.updateFabSizeDisplay(val, options);
-  }
-
-  function applyFabMascot(mascot, options = {}) {
-    mascotPicker.applyFabMascot(mascot, options);
-  }
+  function updateFabSizeDisplay(val, options = {}) { mascotPicker.updateFabSizeDisplay(val, options); }
+  function applyFabMascot(mascot, options = {}) { mascotPicker.applyFabMascot(mascot, options); }
 
   // Tab Navigation Controller (with roving tabindex & sessionStorage memory)
+  let logLoadGen = 0;
+
   function switchTab(targetTabId, subSection) {
     if (targetTabId === 'tab-config') {
-      if (typeof openModal === 'function' && modalOverlay) {
+      if (typeof openModal === 'function' && modalOverlay && activeModal !== 'config') {
         openModal('config');
-        if (subSection) switchConfigSubtab(subSection);
       }
+      if (subSection) switchConfigSubtab(subSection);
     } else if (targetTabId === 'tab-log') {
-      if (typeof openModal === 'function' && modalOverlay) {
+      if (typeof openModal === 'function' && modalOverlay && activeModal !== 'log') {
         openModal('log');
       }
-    } else {
-      if (isModalOpen()) {
-        closeModal();
-      }
+    } else if (isModalOpen()) {
+      closeModal();
     }
 
     if (!tabPanels[targetTabId]) targetTabId = 'tab-translate';
     activeTabNav = targetTabId;
     try {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('active_translator_tab', targetTabId);
-      }
+      if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('active_translator_tab', targetTabId);
     } catch (err) {
       console.warn('[popup] Failed to persist active_translator_tab:', err);
     }
@@ -750,88 +603,53 @@ if (typeof document !== 'undefined') {
       btn.tabIndex = isSelected ? 0 : -1;
       btn.classList.toggle('active', isSelected);
     }
-
     for (const [panelTabId, panelEl] of Object.entries(tabPanels)) {
-      if (panelEl) {
-        panelEl.classList.toggle('hidden', panelTabId !== targetTabId);
-      }
+      if (panelEl) panelEl.classList.toggle('hidden', panelTabId !== targetTabId);
     }
-
-    if (targetTabId === 'tab-config' && subSection) {
-      switchConfigSubtab(subSection);
-    }
-
-    if (targetTabId === 'tab-log') {
-      loadErrorLog();
-    }
+    if (targetTabId === 'tab-config' && subSection) switchConfigSubtab(subSection);
+    if (targetTabId === 'tab-log' && !modalOverlay) loadErrorLog();
   }
 
   async function loadErrorLog({ highlightFirst = false } = {}) {
     if (!logList) return;
+    const myGen = ++logLoadGen;
     try {
-      let entries = [];
-      try {
-        const resp = await sendMsg({ action: 'GET_ERROR_LOG' });
-        if (resp && resp.ok && Array.isArray(resp.entries) && resp.entries.length > 0) {
-          entries = resp.entries;
-        }
-      } catch {}
-
-      if (entries.length === 0 && typeof chrome !== 'undefined' && chrome.storage) {
-        if (chrome.storage.local) {
-          try {
-            const stored = await chrome.storage.local.get(['errorLog']);
-            if (Array.isArray(stored?.errorLog) && stored.errorLog.length > 0) {
-              entries = stored.errorLog;
-            }
-          } catch {}
-        }
-        if (entries.length === 0 && chrome.storage.session) {
-          try {
-            const stored = await chrome.storage.session.get(['errorLog']);
-            if (Array.isArray(stored?.errorLog) && stored.errorLog.length > 0) {
-              entries = stored.errorLog;
-            }
-          } catch {}
-        }
-      }
-
-      logList.innerHTML = '';
+      const rawEntries = await fetchErrorLogEntries({ sendMsg });
+      if (myGen !== logLoadGen) return;
+      const entries = deduplicateLogEntries(rawEntries);
       if (entries.length === 0) {
-        const emptyDiv = document.createElement('div');
-        emptyDiv.className = 'log-empty';
-        emptyDiv.textContent = t(currentUiLocale, 'log_empty');
-        logList.appendChild(emptyDiv);
+        renderEmptyLogState(logList, t, currentUiLocale);
         return;
       }
+      logList.innerHTML = '';
       entries.forEach((entry, idx) => {
-        const retryBtn = document.createElement('button');
-        retryBtn.type = 'button';
-        retryBtn.className = 'btn btn-xs btn-outline log-retry-btn';
-        retryBtn.textContent = t(currentUiLocale, 'log_retry');
-        retryBtn.addEventListener('click', () => {
-          closeModal();
-          switchTab('tab-translate');
-          if (btnTranslate && !btnTranslate.disabled) {
-            btnTranslate.click();
+        let retryBtn = null;
+        if (isRetryableLogCode(entry.code)) {
+          retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn btn-xs btn-outline log-retry-btn';
+          retryBtn.textContent = t(currentUiLocale, 'log_retry');
+          retryBtn.addEventListener('click', () => {
+            closeModal();
+            switchTab('tab-translate');
+            if (btnTranslate && !btnTranslate.disabled) {
+              btnTranslate.click();
+            }
+          });
+          if (btnTranslate && btnTranslate.disabled) {
+            retryBtn.disabled = true;
+            if (btnTranslate.title) retryBtn.title = btnTranslate.title;
           }
-        });
-        const item = renderLogEntryItem(entry, idx, highlightFirst, retryBtn);
-        logList.appendChild(item);
+        }
+        logList.appendChild(renderLogEntryItem(entry, idx, highlightFirst, retryBtn));
       });
     } catch {}
   }
 
   if (btnClearLog) {
     btnClearLog.addEventListener('click', async () => {
-      await sendMsg({ action: 'CLEAR_ERROR_LOG' });
-      if (logList) {
-        logList.innerHTML = '';
-        const emptyDiv = document.createElement('div');
-        emptyDiv.className = 'log-empty';
-        emptyDiv.textContent = t(currentUiLocale, 'log_empty');
-        logList.appendChild(emptyDiv);
-      }
+      logLoadGen++;
+      await clearErrorLogs({ logList, sendMsg, t, currentUiLocale });
     });
   }
 
@@ -852,23 +670,12 @@ if (typeof document !== 'undefined') {
         switchTab(btn.id);
       }
     });
-
     tabList.addEventListener('keydown', (e) => {
       const currentIdx = tabButtons.findIndex(b => b.id === activeTabNav);
-      if (currentIdx === -1) return;
-      let nextIdx = -1;
-      if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % tabButtons.length;
-      else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + tabButtons.length) % tabButtons.length;
-      else if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = tabButtons.length - 1;
-
-      if (nextIdx !== -1) {
-        e.preventDefault();
-        const nextBtn = tabButtons[nextIdx];
+      handleRovingTabKeydown(e, tabButtons, currentIdx, (nextBtn) => {
         if (isModalOpen()) closeModal();
         switchTab(nextBtn.id);
-        nextBtn.focus();
-      }
+      });
     });
   }
 
@@ -878,29 +685,20 @@ if (typeof document !== 'undefined') {
   function switchConfigSubtab(targetSubtabId) {
     activeConfigSubtab = targetSubtabId;
     try {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('active_config_subtab', targetSubtabId);
-      }
+      if (typeof sessionStorage !== 'undefined') sessionStorage.setItem('active_config_subtab', targetSubtabId);
     } catch (err) {
       console.warn('[popup] Failed to persist active_config_subtab to sessionStorage:', err);
     }
-
     for (const btn of subtabButtons) {
       const isSelected = btn.dataset.subtab === targetSubtabId || btn.id === `subtab-${targetSubtabId}`;
       btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
       btn.tabIndex = isSelected ? 0 : -1;
       btn.classList.toggle('active', isSelected);
     }
-
     for (const [subtabKey, panelEl] of Object.entries(configSubpanels)) {
-      if (panelEl) {
-        panelEl.classList.toggle('hidden', subtabKey !== targetSubtabId);
-      }
+      if (panelEl) panelEl.classList.toggle('hidden', subtabKey !== targetSubtabId);
     }
-
-    if (targetSubtabId === 'favorites') {
-      renderFavoritesSection();
-    }
+    if (targetSubtabId === 'favorites') renderFavoritesSection();
   }
 
   // Restore remembered tab in current popup session (one-time compatibility migration for legacy tab-connect)
@@ -935,37 +733,17 @@ if (typeof document !== 'undefined') {
   }
 
   function getAvailableModelsToAdd(scopeKey) {
-    return filterAvailableModelsToAdd({
-      scopeKey,
-      favoriteModelsByBaseURL,
-      recommendedModels: RECOMMENDED_MODELS,
-      discoveredModels
-    });
+    return filterAvailableModelsToAdd({ scopeKey, favoriteModelsByBaseURL, recommendedModels: RECOMMENDED_MODELS, discoveredModels });
   }
 
   function renderFavoritesSection() {
     const scopeKey = currentFavKey();
     const bucket = getFavoritesForKey(scopeKey);
-    const availableModels = getAvailableModelsToAdd(scopeKey);
-
     renderFavoritesView({
-      favoritesList,
-      favoritesCountBadge,
-      favoritesSectionTitle,
-      favoritesEmptyHint,
-      selectAddFavorite,
-      btnAddFavorite,
-      favoritesAddHint,
-      configMessageFavorites,
-      scopeKey,
-      bucket,
-      availableModels,
-      recommendedModels: RECOMMENDED_MODELS,
-      currentUiLocale,
-      SVG_ICONS,
-      t,
-      setConfigMsg,
-      saveFavoriteToggle,
+      favoritesList, favoritesCountBadge, favoritesSectionTitle, favoritesEmptyHint,
+      selectAddFavorite, btnAddFavorite, favoritesAddHint, configMessageFavorites,
+      scopeKey, bucket, availableModels: getAvailableModelsToAdd(scopeKey),
+      recommendedModels: RECOMMENDED_MODELS, currentUiLocale, SVG_ICONS, t, setConfigMsg, saveFavoriteToggle,
       onAfterChange: () => {
         // saveFavoriteToggle(scopeKey, modelId, false)
         renderFavoritesSection();
@@ -983,10 +761,7 @@ if (typeof document !== 'undefined') {
       return;
     }
     const scopeKey = currentFavKey();
-    if (!scopeKey) {
-      setConfigMsg(configMessageFavorites, t(currentUiLocale, 'fav_need_base_url'), true);
-      return;
-    }
+    if (!scopeKey) { setConfigMsg(configMessageFavorites, t(currentUiLocale, 'fav_need_base_url'), true); return; }
     const bucket = getFavoritesForKey(scopeKey);
     if (bucket.length >= 50 && !bucket.includes(modelId)) {
       setConfigMsg(configMessageFavorites, t(currentUiLocale, 'err_favorite_cap_reached'), true);
@@ -994,34 +769,13 @@ if (typeof document !== 'undefined') {
     }
     return handleAddFavoriteAction({
       selectAddFavorite, btnAddFavorite, configMessageFavorites, scopeKey, bucket,
-      t, currentUiLocale, setConfigMsg, saveFavoriteToggle,
+      t, currentUiLocale, setConfigMsg, saveFavoriteToggle, getAvailableModelsToAdd,
       onAfterChange: () => {
         // saveFavoriteToggle(scopeKey, modelId, true);
         renderFavoritesSection();
         updateStarButton();
         renderAllModelDropdowns();
-      },
-      getAvailableModelsToAdd
-    });
-  }
-
-  if (btnAddFavorite) {
-    btnAddFavorite.addEventListener('click', handleAddFavorite);
-  }
-  if (selectAddFavorite) {
-    selectAddFavorite.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        handleAddFavorite();
       }
-    });
-  }
-
-  if (checkboxFavoritesOnly) {
-    checkboxFavoritesOnly.addEventListener('change', () => {
-      savedSettings.showFavoritesOnly = Boolean(checkboxFavoritesOnly.checked);
-      renderAllModelDropdowns();
-      markDirty();
     });
   }
 
@@ -1033,19 +787,9 @@ if (typeof document !== 'undefined') {
 
     subtabNav.addEventListener('keydown', (e) => {
       const currentIdx = subtabButtons.findIndex(b => (b.dataset.subtab === activeConfigSubtab || b.id === `subtab-${activeConfigSubtab}`));
-      if (currentIdx === -1) return;
-      let nextIdx = -1;
-      if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % subtabButtons.length;
-      else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + subtabButtons.length) % subtabButtons.length;
-      else if (e.key === 'Home') nextIdx = 0;
-      else if (e.key === 'End') nextIdx = subtabButtons.length - 1;
-
-      if (nextIdx !== -1) {
-        e.preventDefault();
-        const nextBtn = subtabButtons[nextIdx];
+      handleRovingTabKeydown(e, subtabButtons, currentIdx, (nextBtn) => {
         switchConfigSubtab(nextBtn.dataset.subtab || nextBtn.id.replace('subtab-', ''));
-        nextBtn.focus();
-      }
+      });
     });
   }
 
@@ -1058,34 +802,28 @@ if (typeof document !== 'undefined') {
     switchConfigSubtab('connect');
   }
 
-  if (typeof window !== 'undefined') {
-    window.switchConfigSubtab = switchConfigSubtab;
-    window.renderFavoritesSection = renderFavoritesSection;
-    window.getAvailableModelsToAdd = getAvailableModelsToAdd;
-    window.handleAddFavorite = handleAddFavorite;
-  }
+  exposeWindowHelpers({ switchConfigSubtab, renderFavoritesSection, getAvailableModelsToAdd, handleAddFavorite });
 
   // Active Tab Discovery
   async function resolveActiveTab() {
     return resolveActiveTabModule({
       getActiveTab: () => activeTab, setActiveTab: (tab) => { activeTab = tab; },
-      btnTranslate, btnRestore, updateStatus, toggleSiteConsent,
-      btnOverrideInherit, btnOverrideOn, btnOverrideOff, siteOriginBadge,
-      currentUiLocale, t
+      btnTranslate, btnRestore, updateStatus, currentUiLocale, t
     });
   }
 
   function setTranslateBusy(busy) {
     if (!btnTranslate) return;
     btnTranslate.disabled = busy;
-    const textSpan = btnTranslate.querySelector('.btn-text');
-    if (textSpan) textSpan.textContent = busy ? t(currentUiLocale, 'btn_translating') : t(currentUiLocale, 'btn_translate_page');
+    btnTranslate.classList.toggle('is-loading', Boolean(busy));
+    const textSpan = btnTranslateText || btnTranslate.querySelector('#btn-translate-text');
+    if (textSpan) textSpan.textContent = busy ? t(currentUiLocale, 'status_translating') : t(currentUiLocale, 'btn_translate');
   }
 
   function evaluateActionReadiness(restorableCount = 0) {
     evaluateActionReadinessHelper(restorableCount, {
       activeTab, hasStoredKey, savedSettings, inputBaseUrl, selectModel,
-      btnTranslate, btnRestore, statusText, currentUiLocale, t,
+      btnTranslate, btnRestore, statusStrip, statusText, currentUiLocale, t,
       setTranslateBusy, updateStatus
     });
   }
@@ -1102,11 +840,6 @@ if (typeof document !== 'undefined') {
 
   async function loadConsent() {
     if (!activeTab || !activeTab.id || !activeTab.url || (!activeTab.url.startsWith('http://') && !activeTab.url.startsWith('https://'))) {
-      if (toggleSiteConsent) toggleSiteConsent.disabled = true;
-      if (btnOverrideInherit) btnOverrideInherit.disabled = true;
-      if (btnOverrideOn) btnOverrideOn.disabled = true;
-      if (btnOverrideOff) btnOverrideOff.disabled = true;
-      if (siteOriginBadge) { siteOriginBadge.textContent = '--'; siteOriginBadge.classList.add('unsupported'); }
       currentConsent = { siteOrigin: null, siteEnabled: false, tabOverride: null, effective: 'off', authoritative: false };
       setConsentUnknownUI(false);
       updateAutoConsentWarningBanner();
@@ -1118,50 +851,19 @@ if (typeof document !== 'undefined') {
         if (chrome.runtime.lastError || !resp || resp.error) {
           if (resp && resp.error && resp.error.code === 'KEY_ACCESS_UNAVAILABLE') showKeyAccessBanner();
           currentConsent = { siteOrigin: null, siteEnabled: false, tabOverride: null, effective: 'off', authoritative: false };
-          if (siteOriginBadge) { siteOriginBadge.textContent = '--'; siteOriginBadge.classList.add('unsupported'); }
           setConsentUnknownUI(true);
           updateAutoConsentWarningBanner();
           updateStatus('error', t(currentUiLocale, 'consent_state_unknown'));
           resolve(null);
           return;
         }
-
         currentConsent = { ...resp, authoritative: true };
         setConsentUnknownUI(false);
-        if (siteOriginBadge) { siteOriginBadge.textContent = resp.siteOrigin || '--'; siteOriginBadge.classList.remove('unsupported'); }
-        if (toggleSiteConsent) {
-          toggleSiteConsent.disabled = !resp.siteOrigin;
-          toggleSiteConsent.checked = Boolean(resp.siteEnabled);
-        }
-
-        if (btnOverrideInherit && btnOverrideOn && btnOverrideOff) {
-          btnOverrideInherit.disabled = !resp.siteOrigin;
-          btnOverrideOn.disabled = !resp.siteOrigin;
-          btnOverrideOff.disabled = !resp.siteOrigin;
-          btnOverrideInherit.classList.toggle('active', resp.tabOverride === null || resp.tabOverride === undefined);
-          btnOverrideOn.classList.toggle('active', resp.tabOverride === 'on');
-          btnOverrideOff.classList.toggle('active', resp.tabOverride === 'off');
-        }
-
         updateAutoConsentWarningBanner();
         resolve(resp);
       });
     });
   }
-
-  const { updateTabOverride } = setupTabConsentControls({
-    getActiveTab: () => activeTab,
-    getCurrentConsent: () => currentConsent,
-    toggleSiteConsent,
-    btnOverrideInherit,
-    btnOverrideOn,
-    btnOverrideOff,
-    currentUiLocale,
-    t,
-    updateStatus,
-    loadConsent,
-    checkTabStatus
-  });
 
   // Model Dropdown Builder (favorites group is Base URL scoped via `favs`)
   function populateSelect(selectEl, selectedVal, options = {}) {
@@ -1194,17 +896,7 @@ if (typeof document !== 'undefined') {
 
   // Fallback row star reflects the row's own Base URL scope (own URL else primary)
   function updateFallbackStar(btn, fb, modelSelect) {
-    if (!btn) return;
-    const scopeKey = favKeyForFallback(fb);
-    const bucket = getFavoritesForKey(scopeKey);
-    const curVal = (modelSelect && modelSelect.value) || (fb && fb.model) || '';
-    const isFav = curVal ? bucket.includes(curVal) : false;
-    btn.innerHTML = isFav ? SVG_ICONS.starFilled : SVG_ICONS.star;
-    btn.classList.toggle('favorited', isFav);
-    btn.disabled = !scopeKey;
-    btn.title = !scopeKey
-      ? t(currentUiLocale, 'fav_need_base_url')
-      : (isFav ? t(currentUiLocale, 'fav_remove') : t(currentUiLocale, 'fav_add'));
+    updateFallbackStarButton(btn, fb, modelSelect, { favKeyForFallback, getFavoritesForKey, SVG_ICONS, currentUiLocale, t });
   }
 
   // Favorite Star Toggle Action (Sends partial SAVE_SETTINGS)
@@ -1288,46 +980,15 @@ if (typeof document !== 'undefined') {
       fallbackKeyPresence, favKeyForFallback, getFavoritesForKey, updateFallbackStar,
       populateSelect, t, wireFavButton: wireFallbackFavButton,
       callbacks: {
-        onRemove: async (fb, idx) => {
-          if (fb.id) {
-            try {
-              await new Promise((resolve) => {
-                chrome.runtime.sendMessage({ action: 'DELETE_FALLBACK_KEY', id: fb.id }, resolve);
-              });
-              delete fallbackKeyPresence[fb.id];
-            } catch {}
-          }
-          if (!settingsLoaded) {
-            setConfigMsg(configMessageConnect, getSettingsNotLoadedMsg(), true);
-            return;
-          }
-          fallbacks.splice(idx, 1);
-          renderFallbackRows();
-          renderAllModelDropdowns();
-          flushAutosave();
-        },
+        onRemove: (fb, idx) => removeFallbackEntry(fb, idx, {
+          isSettingsLoaded: () => settingsLoaded, setConfigMsg, configMessageConnect,
+          getSettingsNotLoadedMsg, fallbackKeyPresence, fallbacks,
+          renderFallbackRows, renderAllModelDropdowns, flushAutosave
+        }),
         onUrlInput: () => markDirty(),
         onKeyChange: () => markDirty(),
         onModelChange: () => markDirty()
       }
-    });
-  }
-
-  if (btnAddFallback) {
-    btnAddFallback.addEventListener('click', () => {
-      if (fallbacks.length >= 2) return;
-      if (!settingsLoaded) {
-        setConfigMsg(configMessageConnect, getSettingsNotLoadedMsg(), true);
-        return;
-      }
-      const usedIds = new Set(fallbacks.map(f => f.id));
-      const nextId = !usedIds.has('fb1') ? 'fb1' : 'fb2';
-      const defaultFbModel = RECOMMENDED_MODELS[1] || DEFAULT_MODEL;
-
-      fallbacks.push({ id: nextId, model: defaultFbModel, baseURL: '' });
-      renderFallbackRows();
-      renderAllModelDropdowns();
-      flushAutosave();
     });
   }
 
@@ -1417,58 +1078,45 @@ if (typeof document !== 'undefined') {
         }
         if (resp && resp.settings) {
           savedSettings = { ...resp.settings };
-          if (savedSettings.sourceLanguage && !SOURCE_LANGS.some(l => l.code === savedSettings.sourceLanguage)) savedSettings.sourceLanguage = 'auto';
-          if (savedSettings.targetLanguage && !TARGET_LANGS.some(l => l.code === savedSettings.targetLanguage)) savedSettings.targetLanguage = 'vi';
-          if (inputBaseUrl) inputBaseUrl.value = resp.settings.baseURL || 'http://localhost:8080/v1';
-
-          if (selectSrcLang && resp.settings.sourceLanguage) {
-            const rawSrc = resp.settings.sourceLanguage;
-            selectSrcLang.value = SOURCE_LANGS.some(l => l.code === rawSrc) ? rawSrc : 'auto';
-          }
-          if (selectTgtLang && resp.settings.targetLanguage) {
-            const rawTgt = resp.settings.targetLanguage;
-            selectTgtLang.value = TARGET_LANGS.some(l => l.code === rawTgt) ? rawTgt : 'vi';
-          }
-
           if (resp.settings.translationMode) currentMode = resp.settings.translationMode;
-          if (typeof resp.settings.widgetVisible === 'boolean') {
-            if (checkboxWidgetVisible) checkboxWidgetVisible.checked = resp.settings.widgetVisible;
-            if (checkboxWidgetVisibleAppearance) checkboxWidgetVisibleAppearance.checked = resp.settings.widgetVisible;
-          }
-          if (checkboxFavoritesOnly && typeof resp.settings.showFavoritesOnly === 'boolean') checkboxFavoritesOnly.checked = resp.settings.showFavoritesOnly;
-          if (checkboxExportKeys) {
-            checkboxExportKeys.checked = typeof resp.settings.exportIncludeKeys === 'boolean'
-              ? resp.settings.exportIncludeKeys
-              : true;
-          }
-
-          applyUiLocale(resp.settings.uiLocale || 'vi');
-          applyTheme(resp.settings.theme || 'dark');
-          applyFontScale(resp.settings.uiFontScale || 'md');
-          updateFabSizeDisplay(typeof resp.settings.fabSize === 'number' ? resp.settings.fabSize : 1.0);
-          applyFabMascot(resp.settings.fabMascot || 'default');
-
           favoriteModelsByBaseURL = (resp.settings.favoriteModelsByBaseURL && typeof resp.settings.favoriteModelsByBaseURL === 'object' && !Array.isArray(resp.settings.favoriteModelsByBaseURL))
             ? JSON.parse(JSON.stringify(resp.settings.favoriteModelsByBaseURL))
             : {};
           lastFavKey = normalizeBaseURLKey(resp.settings.baseURL || '');
           fallbacks = Array.isArray(resp.settings.fallbacks) ? JSON.parse(JSON.stringify(resp.settings.fallbacks)) : [];
           autoTranslateSites = Array.isArray(resp.settings.autoTranslateSites) ? [...resp.settings.autoTranslateSites] : [];
-
           hasStoredKey = Boolean(resp.hasKey);
           fallbackKeyPresence = resp.fallbackKeyPresence || {};
 
-          if (keyStatusIndicator) keyStatusIndicator.textContent = hasStoredKey ? t(currentUiLocale, 'conn_key_stored') : t(currentUiLocale, 'conn_key_not_stored');
-          if (inputApiKey && !inputApiKey.value) inputApiKey.placeholder = t(currentUiLocale, hasStoredKey ? 'conn_key_placeholder_saved' : 'conn_api_key_placeholder');
-          if (inputRateTab) inputRateTab.value = typeof resp.settings.rateLimits?.tab?.maxBatches === 'number' ? resp.settings.rateLimits.tab.maxBatches : 4;
-          if (inputRateSite) inputRateSite.value = typeof resp.settings.rateLimits?.site?.maxBatches === 'number' ? resp.settings.rateLimits.site.maxBatches : 12;
-          if (inputRateConcurrency) inputRateConcurrency.value = typeof resp.settings.providerConcurrency === 'number' ? resp.settings.providerConcurrency : 2;
+          if (checkboxExportKeys) {
+            checkboxExportKeys.checked = typeof resp.settings.exportIncludeKeys === 'boolean'
+              ? resp.settings.exportIncludeKeys
+              : true;
+          }
+
+          hydrateSettingsInputs(savedSettings, {
+            SOURCE_LANGS, TARGET_LANGS, DEFAULT_MODEL, inputBaseUrl, selectSrcLang, selectTgtLang,
+            checkboxWidgetVisible, checkboxWidgetVisibleAppearance, checkboxFavoritesOnly,
+            inputRateTab, inputRateSite, inputRateConcurrency, keyStatusIndicator, inputApiKey,
+            hasStoredKey, currentUiLocale: resp.settings.uiLocale || 'vi', t
+          });
+
+          applyTheme(resp.settings.theme || 'dark');
+          applyFontScale(resp.settings.uiFontScale || 'md');
+          updateFabSizeDisplay(typeof resp.settings.fabSize === 'number' ? resp.settings.fabSize : 1.0, { broadcast: false });
+          applyFabMascot(resp.settings.fabMascot || 'default', { broadcast: false });
 
           if (selectModel) selectModel.value = resp.settings.model || DEFAULT_MODEL;
-          try { renderFallbackRows(); } catch (e) { try { console.error('[popup] renderFallbackRows failed:', e && e.message); } catch {} }
-          try { renderFavoritesSection(); } catch (e) { try { console.error('[popup] renderFavoritesSection failed:', e && e.message); } catch {} }
+          applyUiLocale(resp.settings.uiLocale || 'vi');
+          if (selectSrcLang && savedSettings.sourceLanguage) {
+            const rawSrc = savedSettings.sourceLanguage;
+            selectSrcLang.value = SOURCE_LANGS.some(l => l.code === rawSrc) ? rawSrc : 'auto';
+          }
+          if (selectTgtLang && savedSettings.targetLanguage) {
+            const rawTgt = savedSettings.targetLanguage;
+            selectTgtLang.value = TARGET_LANGS.some(l => l.code === rawTgt) ? rawTgt : 'vi';
+          }
           try { renderAllModelDropdowns(); } catch (e) { try { console.error('[popup] renderAllModelDropdowns failed:', e && e.message); } catch {} }
-          try { renderAutoSites(); } catch (e) { try { console.error('[popup] renderAutoSites failed:', e && e.message); } catch {} }
           if (typeof updatePrivacyNote === 'function') updatePrivacyNote(resp.settings.baseURL);
           resolve(true);
           return;
@@ -1484,25 +1132,13 @@ if (typeof document !== 'undefined') {
 
   function formatDetail(state, data = {}) {
     if (state === 'translated') {
-      const effTranslated = typeof data.totalCollected === 'number'
-        ? Math.min(data.totalApplied || 0, data.totalCollected)
-        : (data.applied || 0);
-      const countStr = typeof data.totalCollected === 'number'
-        ? `${effTranslated}/${data.totalCollected}`
-        : `${effTranslated}`;
-      const failed = typeof data.totalFailed === 'number' ? data.totalFailed : (data.failed || 0);
-      if (failed > 0) {
-        return t(currentUiLocale, 'detail_translated_with_errors', { count: countStr, failed });
-      }
-      const elapsed = formatElapsed(data.elapsedMs);
-      const modelStr = (data.actualModel && typeof data.fallbackIndex === 'number' && data.fallbackIndex >= 0)
-        ? `${data.actualModel} (fallback ${data.fallbackIndex + 1})`
-        : (data.actualModel || data.model || selectModel?.value || DEFAULT_MODEL);
-      const metaStr = elapsed ? ` (${elapsed} · ${modelStr})` : ` (${modelStr})`;
-      return t(currentUiLocale, 'detail_translated_success', { count: countStr, meta: metaStr });
+      const normalized = typeof data.totalCollected === 'number'
+        ? { ...data, totalApplied: Math.min(data.totalApplied || 0, data.totalCollected) }
+        : data;
+      return formatDetailModule('translated', normalized, { currentUiLocale, t, showKeyAccessBanner, selectModel, DEFAULT_MODEL });
     }
     if (state === 'error') {
-      // Handled via telemetry module
+      return formatDetailModule('error', data, { currentUiLocale, t, showKeyAccessBanner, selectModel, DEFAULT_MODEL });
     }
     return formatDetailModule(state, data, { currentUiLocale, t, showKeyAccessBanner, selectModel, DEFAULT_MODEL });
   }
@@ -1524,31 +1160,18 @@ if (typeof document !== 'undefined') {
         // stopPolling) so a later recovery updates the strip.
         if (st.lastError && (st.totalFailed || 0) > 0 && (st.totalApplied || 0) === 0) {
           if (st.watching === false) stopPolling(); else startPolling();
-          updateStatus('error', formatDetail('error', {
-            error: st.lastError,
-            elapsedMs: st.elapsedMs,
-            model: st.model,
-            actualModel: st.actualModel,
-            fallbackIndex: st.fallbackIndex
-          }), st);
+          updateStatus('error', formatDetail('error', { ...buildStatusErrorPayload(st, st.lastError) }), st);
           evaluateActionReadiness(resp.restorableCount || 0);
         } else if (st.watching === true || (st.watching !== false && st.mode === 'scroll-follow' && (st.state === 'translating' || st.state === 'done'))) {
-          // Still watching (even with state done for the current viewport):
-          // keep polling so the footer refreshes live and reopen recovers.
           startPolling();
           updateStatus('watching', formatDetail('watching', { ...st, lastError: st.lastError }), st);
           evaluateActionReadiness(resp.restorableCount || 0);
         } else if (st.state === 'done') {
           stopPolling();
           updateStatus('translated', formatDetail('translated', {
-            totalApplied: st.totalApplied,
-            totalCollected: st.totalCollected,
-            totalFailed: st.totalFailed,
-            failed: st.totalFailed,
-            elapsedMs: st.elapsedMs,
-            model: st.model,
-            actualModel: st.actualModel,
-            fallbackIndex: st.fallbackIndex
+            totalApplied: st.totalApplied, totalCollected: st.totalCollected,
+            totalFailed: st.totalFailed, failed: st.totalFailed,
+            elapsedMs: st.elapsedMs, model: st.model, actualModel: st.actualModel, fallbackIndex: st.fallbackIndex
           }), st);
           evaluateActionReadiness(resp.restorableCount || 0);
         } else if (st.state === 'restored') {
@@ -1557,32 +1180,12 @@ if (typeof document !== 'undefined') {
           evaluateActionReadiness(0);
         } else if (st.state === 'translating') {
           startPolling();
-          chrome.runtime.sendMessage({ action: 'GET_QUEUE_STATUS', tabId: activeTab.id }, (qResp) => {
-            if (qResp && qResp.queued) {
-              const remSec = Math.max(1, Math.ceil((qResp.retryAfterMs || 0) / 1000));
-              updateStatus('translating', t(currentUiLocale, 'detail_waiting_quota', { sec: remSec }));
-            } else {
-              const tApplied = (typeof st.totalCollected === 'number' && (st.totalApplied || 0) > st.totalCollected)
-                ? st.totalCollected
-                : (st.totalApplied || 0);
-              const progressDetail = (typeof st.totalCollected === 'number' && st.totalCollected > 0)
-                ? t(currentUiLocale, 'detail_translating_nodes', { applied: tApplied, collected: st.totalCollected })
-                : t(currentUiLocale, 'status_translating');
-              const retrySuffix = st.lastError && st.lastError.code ? t(currentUiLocale, 'detail_last_error_retry_paren', { code: st.lastError.code }) : '';
-              updateStatus('translating', progressDetail + retrySuffix);
-            }
-          });
+          pollTranslatingQueueStatus({ tabId: activeTab.id, st, t, currentUiLocale, updateStatus });
           if (btnTranslate) btnTranslate.disabled = true;
           if (btnRestore) btnRestore.disabled = true;
         } else if (st.state === 'error') {
           stopPolling();
-          updateStatus('error', formatDetail('error', {
-            error: st.error,
-            elapsedMs: st.elapsedMs,
-            model: st.model,
-            actualModel: st.actualModel,
-            fallbackIndex: st.fallbackIndex
-          }));
+          updateStatus('error', formatDetail('error', buildStatusErrorPayload(st, st.error)));
           evaluateActionReadiness(resp.restorableCount || 0);
         } else {
           stopPolling();
@@ -1592,19 +1195,6 @@ if (typeof document !== 'undefined') {
     } catch {
       stopPolling();
     }
-  }
-
-  // Toggle API key mask
-  if (btnToggleKey && inputApiKey) {
-    btnToggleKey.addEventListener('click', () => {
-      if (inputApiKey.type === 'password') {
-        inputApiKey.type = 'text';
-        btnToggleKey.innerHTML = SVG_ICONS.eyeOff;
-      } else {
-        inputApiKey.type = 'password';
-        btnToggleKey.innerHTML = SVG_ICONS.eye;
-      }
-    });
   }
 
   // Connect tab: autosave (no save button). Typing/changing any field persists
@@ -1634,77 +1224,28 @@ if (typeof document !== 'undefined') {
   }
 
   if (inputApiKey) {
-    inputApiKey.addEventListener('change', () => {
-      markDirty();
-    });
+    inputApiKey.addEventListener('change', () => markDirty());
   }
 
-  // Rate Limits Inputs (WI-28)
-  const { showRateLimitsHint, setupRateLimitInput } = createRateLimitsController({
+  // Rate Limits Inputs (WI-28) — synced with RATE_LIMIT_BOUNDS (20 / 60 / 4)
+  const { setupRateLimitInput } = createRateLimitsController({
     rateLimitsHint, t, getCurrentUiLocale: () => currentUiLocale, markDirty
   });
-  if (inputRateTab) setupRateLimitInput(inputRateTab, 1, 32, 4);
-  if (inputRateSite) setupRateLimitInput(inputRateSite, 1, 64, 12);
-  if (inputRateConcurrency) setupRateLimitInput(inputRateConcurrency, 1, 8, 2);
+  if (inputRateTab) setupRateLimitInput(inputRateTab, RATE_LIMIT_BOUNDS.tabMaxBatches.min, RATE_LIMIT_BOUNDS.tabMaxBatches.max, RATE_LIMIT_BOUNDS.tabMaxBatches.default);
+  if (inputRateSite) setupRateLimitInput(inputRateSite, RATE_LIMIT_BOUNDS.siteMaxBatches.min, RATE_LIMIT_BOUNDS.siteMaxBatches.max, RATE_LIMIT_BOUNDS.siteMaxBatches.default);
+  if (inputRateConcurrency) setupRateLimitInput(inputRateConcurrency, RATE_LIMIT_BOUNDS.providerConcurrency.min, RATE_LIMIT_BOUNDS.providerConcurrency.max, RATE_LIMIT_BOUNDS.providerConcurrency.default);
 
-  async function getBaseOrigin() { return getBaseOriginModule(inputBaseUrl?.value); }
   async function ensureBaseUrlPermission() { return ensureBaseUrlPermissionModule(inputBaseUrl?.value, { refreshBasePermState }); }
   async function refreshBasePermState() {
     return refreshBasePermStateModule({ btnBasePerm, rawUrl: inputBaseUrl?.value, currentUiLocale, t });
   }
 
-  if (btnBasePerm) {
-    btnBasePerm.addEventListener('click', async () => {
-      btnBasePerm.disabled = true;
-      await ensureBaseUrlPermission();
-      btnBasePerm.disabled = false;
-      await checkTabStatus();
-    });
-  }
-
-  // Delete API Key
-  if (btnDeleteKey) {
-    btnDeleteKey.addEventListener('click', async () => {
-      await handleDeleteApiKey({
-        btnDeleteKey, inputApiKey, keyStatusIndicator, currentUiLocale, t,
-        configMessageConnect, setConfigMsg, renderFallbackRows,
-        evaluateActionReadiness, checkTabStatus,
-        onKeyDeleted: () => { hasStoredKey = false; fallbackKeyPresence = {}; }
-      });
-    });
-  }
-
-  // Tab 1: autosave (no save button). Language + widget changes persist
-  // immediately; failures revert to last saved values.
-  if (selectSrcLang) selectSrcLang.addEventListener('change', () => markDirty());
-  if (selectTgtLang) selectTgtLang.addEventListener('change', () => markDirty());
-  if (checkboxWidgetVisible) {
-    checkboxWidgetVisible.addEventListener('change', () => {
-      if (checkboxWidgetVisibleAppearance) {
-        checkboxWidgetVisibleAppearance.checked = checkboxWidgetVisible.checked;
-      }
-      markDirty();
-    });
-  }
-  if (checkboxWidgetVisibleAppearance) {
-    checkboxWidgetVisibleAppearance.addEventListener('change', () => {
-      if (checkboxWidgetVisible) {
-        checkboxWidgetVisible.checked = checkboxWidgetVisibleAppearance.checked;
-      }
-      markDirty();
-    });
-  }
   if (checkboxExportKeys) {
     checkboxExportKeys.addEventListener('change', () => {
       savedSettings.exportIncludeKeys = Boolean(checkboxExportKeys.checked);
       markDirty();
     });
   }
-  if (selectUiLocale) selectUiLocale.addEventListener('change', () => { applyUiLocale(selectUiLocale.value); markDirty(); });
-  if (selectTheme) selectTheme.addEventListener('change', () => { applyTheme(selectTheme.value); markDirty(); });
-  if (selectUiFontScale) selectUiFontScale.addEventListener('change', () => { applyFontScale(selectUiFontScale.value); markDirty(); });
-  if (inputFabSize) inputFabSize.addEventListener('input', () => { updateFabSizeDisplay(inputFabSize.value); markDirty(); });
-  if (btnResetFabSize) btnResetFabSize.addEventListener('click', () => { updateFabSizeDisplay(1.0); markDirty(); });
 
   if (mascotSelectorGrid) {
     mascotSelectorGrid.addEventListener('click', (e) => {
@@ -1758,8 +1299,10 @@ if (typeof document !== 'undefined') {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (isModalOpen()) {
+        e.preventDefault();
         closeModal();
       } else if (menuOverlay && menuOverlay.style.display !== 'none') {
+        e.preventDefault();
         closeMenu();
       }
     } else if (e.key === 'Tab') {
@@ -1774,19 +1317,6 @@ if (typeof document !== 'undefined') {
       rawUrl: inputBaseUrl?.value,
       savedBaseUrl: savedSettings?.baseURL,
       currentUiLocale, t
-    });
-  }
-
-  if (privacyNote) {
-    privacyNote.style.cursor = 'pointer';
-    privacyNote.addEventListener('click', () => {
-      openModal('consent', { opener: privacyNote });
-    });
-    privacyNote.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        openModal('consent', { opener: privacyNote });
-      }
     });
   }
 
@@ -1855,114 +1385,47 @@ if (typeof document !== 'undefined') {
     });
   }
 
-  function updateAutoConsentWarningBanner() {
-    updateAutoConsentWarningBannerModule({
-      bannerAutoConsentWarning, bannerAutoWarningText, btnBannerEnableSite, btnBannerEnableSiteText,
-      currentConsent, autoTranslateSites, currentUiLocale, t
-    });
-  }
-  function showAutoSiteError(msg) { showAutoSiteErrorModule(autoSiteError, msg); }
-  function hideAutoSiteError() { hideAutoSiteErrorModule(autoSiteError); }
-  async function enableSiteForOrigin(origin) { return enableSiteForOriginModule(origin, sendMsg); }
-  async function refreshSiteDots() { return refreshSiteDotsModule({ autoSitesList, autoTranslateSites, currentUiLocale, t }); }
+  const {
+    updateAutoConsentWarningBanner, enableSiteForOrigin, refreshSiteDots, renderAutoSites, openDraftAutoSite
+  } = createAutoSitePanelController({
+    elements, SVG_ICONS, SOURCE_LANGS, TARGET_LANGS, getLanguageLabel, populateSelect, primaryFavorites,
+    renderAutoSitesList, updateAutoConsentWarningBannerModule, sendMsg, t,
+    getState: () => ({ activeTab, settingsLoaded, savedSettings, currentConsent, autoTranslateSites, currentUiLocale }),
+    setAutoTranslateSites: (list) => { autoTranslateSites = list; },
+    loadConsent, markDirty, getSettingsNotLoadedMsg, quiesceAutosave
+  });
 
-  function renderAutoSites() {
-    renderAutoSitesList({
-      container: autoSitesList, autoTranslateSites, currentUiLocale, SVG_ICONS,
-      SOURCE_LANGS, TARGET_LANGS, getLanguageLabel, populateSelect, primaryFavorites,
-      t, refreshSiteDots,
-      callbacks: createAutoSiteCallbacks({
-        autoSitesList,
-        getAutoTranslateSites: () => autoTranslateSites,
-        setAutoTranslateSites: (list) => { autoTranslateSites = list; },
-        savedSettings, isSettingsLoaded: () => settingsLoaded, currentConsent,
-        getCurrentConsent: () => currentConsent,
-        currentUiLocale, t, enableSiteForOrigin, loadConsent, refreshSiteDots,
-        renderAutoSites, showAutoSiteError, hideAutoSiteError, markDirty,
-        getSettingsNotLoadedMsg, quiesceAutosave
-      })
-    });
-  }
+  wirePopupFormControls({
+    elements, SVG_ICONS, DEFAULT_MODEL, RECOMMENDED_MODELS, t,
+    getState: () => ({ activeTab, settingsLoaded, savedSettings, currentConsent, autoTranslateSites, currentMode, currentUiLocale, fallbacks }),
+    setState: (patch) => {
+      if ('hasStoredKey' in patch) hasStoredKey = patch.hasStoredKey;
+      if ('fallbackKeyPresence' in patch) fallbackKeyPresence = patch.fallbackKeyPresence;
+    },
+    actions: {
+      markDirty, flushAutosave, ensureBaseUrlPermission, checkTabStatus, setConfigMsg,
+      renderFallbackRows, renderAllModelDropdowns, evaluateActionReadiness, getSettingsNotLoadedMsg,
+      handleAddFavorite, applyUiLocale, applyTheme, applyFontScale, updateFabSizeDisplay,
+      openModal, openDraftAutoSite, enableSiteForOrigin, updateStatus, loadConsent, refreshSiteDots,
+      updateAutoConsentWarningBanner, setTranslateBusy, startPolling, stopPolling, formatDetail
+    }
+  });
 
-  async function commitAutoSite(norm) {
-    return commitAutoSiteModule({
-      norm, settingsLoaded, autoTranslateSites, savedSettings, sendMsg,
-      enableSiteForOriginFn: enableSiteForOrigin, currentConsent, loadConsent,
-      renderAutoSites, refreshSiteDotsFn: refreshSiteDots, showAutoSiteErrorFn: showAutoSiteError,
-      getSettingsNotLoadedMsg, currentUiLocale, t, quiesceAutosave, markDirty
-    });
-  }
+  exposeWindowHelpers({
+    openModal, closeModal, isModalOpen, getModalFocusableElements,
+    handleModalFocusTrap, setBackgroundInert, restoreFocusAfterModal, isElementVisibleAndEnabled
+  });
 
-  function openDraftAutoSite() {
-    openDraftAutoSiteModule({
-      autoSitesList, activeTab, autoTranslateSites, currentUiLocale, SVG_ICONS,
-      commitAutoSiteFn: commitAutoSite, showAutoSiteErrorFn: showAutoSiteError,
-      hideAutoSiteErrorFn: hideAutoSiteError, t
-    });
-  }
-
-  if (btnAddCurrentSite) btnAddCurrentSite.addEventListener('click', openDraftAutoSite);
-  if (btnBannerEnableSite) {
-    btnBannerEnableSite.addEventListener('click', async () => {
-      const origin = currentConsent?.siteOrigin || (activeTab?.url ? normalizeOrigin(activeTab.url) : null);
-      if (!origin) return;
-      btnBannerEnableSite.disabled = true;
-      const res = await enableSiteForOrigin(origin);
-      btnBannerEnableSite.disabled = false;
-      if (!res.ok) {
-        updateStatus('error', res.reason === 'permission' ? t(currentUiLocale, 'err_perm_required_site') : t(currentUiLocale, 'err_enable_site_failed_short'));
-        return;
-      }
-      await loadConsent();
-      await refreshSiteDots();
-      updateAutoConsentWarningBanner();
-      evaluateActionReadiness();
-    });
-  }
-
-  if (btnTranslate) {
-    btnTranslate.addEventListener('click', async () => {
-      await handleTranslatePage({
-        activeTab, settingsLoaded, savedSettings, currentConsent, autoTranslateSites,
-        currentMode, selectModel, selectSrcLang, selectTgtLang, btnTranslate, btnRestore,
-        configMessageConnect, DEFAULT_MODEL, currentUiLocale, t, openModal, updateStatus,
-        evaluateActionReadiness, setTranslateBusy, startPolling, stopPolling, flushAutosave,
-        ensureBaseUrlPermission, enableSiteForOrigin, loadConsent, formatDetail, getSettingsNotLoadedMsg
-      });
-    });
-  }
-
-  if (btnRestore) {
-    btnRestore.addEventListener('click', async () => {
-      await handleRestorePage({
-        activeTab, btnRestore, currentUiLocale, t, updateStatus, evaluateActionReadiness,
-        formatDetail, stopPolling
-      });
-    });
-  }
-
-  if (typeof window !== 'undefined') {
-    window.openModal = openModal;
-    window.closeModal = closeModal;
-    window.isModalOpen = isModalOpen;
-    window.getModalFocusableElements = getModalFocusableElements;
-    window.handleModalFocusTrap = handleModalFocusTrap;
-    window.setBackgroundInert = setBackgroundInert;
-    window.restoreFocusAfterModal = restoreFocusAfterModal;
-    window.isElementVisibleAndEnabled = isElementVisibleAndEnabled;
-  }
-
-  // Initial UI render
+  // Initial UI render (no widget broadcasts on popup boot)
   applyUiLocale('vi');
   applyTheme('dark');
   applyFontScale('md');
-  updateFabSizeDisplay(1.0);
-  applyFabMascot('default');
+  updateFabSizeDisplay(1.0, { broadcast: false });
+  applyFabMascot('default', { broadcast: false });
   if (typeof updatePrivacyNote === 'function') updatePrivacyNote();
 
   // Initial Sequence (writes stay blocked until settings load succeeds)
   settingsLoaded = await loadSettings();
-  setSaveState('saved');
   await refreshBasePermState();
   if (typeof updatePrivacyNote === 'function') updatePrivacyNote();
 

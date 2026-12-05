@@ -235,3 +235,23 @@ export function handleListModelsResponse(resp, {
     setConfigMsg(configMessageConnect, t(currentUiLocale, 'msg_models_refreshed'));
   }
 }
+
+export function updateFallbackStarButton(btn, fb, modelSelect, {
+  favKeyForFallback,
+  getFavoritesForKey,
+  SVG_ICONS,
+  currentUiLocale,
+  t
+}) {
+  if (!btn) return;
+  const scopeKey = favKeyForFallback(fb);
+  const bucket = getFavoritesForKey(scopeKey);
+  const curVal = (modelSelect && modelSelect.value) || (fb && fb.model) || '';
+  const isFav = curVal ? bucket.includes(curVal) : false;
+  btn.innerHTML = isFav ? SVG_ICONS.starFilled : SVG_ICONS.star;
+  btn.classList.toggle('favorited', isFav);
+  btn.disabled = !scopeKey;
+  btn.title = !scopeKey
+    ? t(currentUiLocale, 'fav_need_base_url')
+    : (isFav ? t(currentUiLocale, 'fav_remove') : t(currentUiLocale, 'fav_add'));
+}

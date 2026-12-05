@@ -232,6 +232,8 @@ export function openDraftAutoSite({
       e.preventDefault();
       doConfirm();
     } else if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
       draft.remove();
     }
   });
@@ -251,6 +253,7 @@ export function createAutoSiteCallbacks({
   getAutoTranslateSites = () => [],
   setAutoTranslateSites = () => {},
   savedSettings = {},
+  getSavedSettings,
   isSettingsLoaded = () => true,
   currentConsent = {},
   getCurrentConsent,
@@ -302,8 +305,9 @@ export function createAutoSiteCallbacks({
         const updatedList = sites.filter((s) => (s.origin || s) !== site.origin);
 
         setAutoTranslateSites(updatedList);
-        if (savedSettings) {
-          savedSettings.autoTranslateSites = JSON.parse(JSON.stringify(updatedList));
+        const currentSaved = typeof getSavedSettings === 'function' ? getSavedSettings() : savedSettings;
+        if (currentSaved) {
+          currentSaved.autoTranslateSites = JSON.parse(JSON.stringify(updatedList));
         }
 
         const saveResp = await new Promise((resolve) => {
@@ -315,8 +319,9 @@ export function createAutoSiteCallbacks({
 
         if (chrome.runtime.lastError || !saveResp || saveResp.error) {
           setAutoTranslateSites(prevList);
-          if (savedSettings) {
-            savedSettings.autoTranslateSites = JSON.parse(JSON.stringify(prevList));
+          const revertSaved = typeof getSavedSettings === 'function' ? getSavedSettings() : savedSettings;
+          if (revertSaved) {
+            revertSaved.autoTranslateSites = JSON.parse(JSON.stringify(prevList));
           }
           const err = saveResp?.error || chrome.runtime.lastError;
           if (typeof showAutoSiteError === 'function') {
@@ -354,5 +359,89 @@ export function createAutoSiteCallbacks({
     onSourceLangChange: () => markDirty(),
     onTargetLangChange: () => markDirty(),
     onModelChange: () => markDirty()
+  };
+}
+
+export function createAutoSitePanelController({
+  elements,
+  SVG_ICONS,
+  SOURCE_LANGS,
+  TARGET_LANGS,
+  getLanguageLabel,
+  populateSelect,
+  primaryFavorites,
+  renderAutoSitesList,
+  updateAutoConsentWarningBannerModule,
+  sendMsg,
+  t,
+  getState,
+  setAutoTranslateSites,
+  loadConsent,
+  markDirty,
+  getSettingsNotLoadedMsg,
+  quiesceAutosave
+}) {
+  const { bannerAutoConsentWarning, bannerAutoWarningText, btnBannerEnableSite, btnBannerEnableSiteText, autoSiteError, autoSitesList } = elements;
+  const showError = (msg) => showAutoSiteError(autoSiteError, msg);
+  const hideError = () => hideAutoSiteError(autoSiteError);
+  const enableSite = (origin) => enableSiteForOrigin(origin, sendMsg);
+  const refreshDots = () => {
+    const st = getState();
+    return refreshSiteDots({ autoSitesList, autoTranslateSites: st.autoTranslateSites, currentUiLocale: st.currentUiLocale, t });
+  };
+  const updateWarningBanner = () => {
+    const st = getState();
+    updateAutoConsentWarningBannerModule({
+      bannerAutoConsentWarning, bannerAutoWarningText, btnBannerEnableSite, btnBannerEnableSiteText,
+      currentConsent: st.currentConsent, autoTranslateSites: st.autoTranslateSites, currentUiLocale: st.currentUiLocale, t
+    });
+  };
+  const renderList = () => {
+    const st = getState();
+    renderAutoSitesList({
+      container: autoSitesList, autoTranslateSites: st.autoTranslateSites, currentUiLocale: st.currentUiLocale,
+      SVG_ICONS, SOURCE_LANGS, TARGET_LANGS, getLanguageLabel, populateSelect, primaryFavorites,
+      t, refreshSiteDots: refreshDots,
+      callbacks: createAutoSiteCallbacks({
+        autoSitesList,
+        getAutoTranslateSites: () => getState().autoTranslateSites,
+        setAutoTranslateSites,
+        getSavedSettings: () => getState().savedSettings,
+        isSettingsLoaded: () => getState().settingsLoaded,
+        getCurrentConsent: () => getState().currentConsent,
+        currentUiLocale: st.currentUiLocale, t, enableSiteForOrigin: enableSite, loadConsent,
+        refreshSiteDots: refreshDots, renderAutoSites: renderList,
+        showAutoSiteError: showError, hideAutoSiteError: hideError, markDirty,
+        getSettingsNotLoadedMsg, quiesceAutosave
+      })
+    });
+  };
+  const commitSite = (norm) => {
+    const st = getState();
+    return commitAutoSite({
+      norm, settingsLoaded: st.settingsLoaded, autoTranslateSites: st.autoTranslateSites,
+      savedSettings: st.savedSettings, sendMsg, enableSiteForOriginFn: enableSite,
+      currentConsent: st.currentConsent, loadConsent, renderAutoSites: renderList,
+      refreshSiteDotsFn: refreshDots, showAutoSiteErrorFn: showError,
+      getSettingsNotLoadedMsg, currentUiLocale: st.currentUiLocale, t, quiesceAutosave, markDirty
+    });
+  };
+  const openDraft = () => {
+    const st = getState();
+    openDraftAutoSite({
+      autoSitesList, activeTab: st.activeTab, autoTranslateSites: st.autoTranslateSites,
+      currentUiLocale: st.currentUiLocale, SVG_ICONS, commitAutoSiteFn: commitSite,
+      showAutoSiteErrorFn: showError, hideAutoSiteErrorFn: hideError, t
+    });
+  };
+  return {
+    updateAutoConsentWarningBanner: updateWarningBanner,
+    showAutoSiteError: showError,
+    hideAutoSiteError: hideError,
+    enableSiteForOrigin: enableSite,
+    refreshSiteDots: refreshDots,
+    renderAutoSites: renderList,
+    commitAutoSite: commitSite,
+    openDraftAutoSite: openDraft
   };
 }

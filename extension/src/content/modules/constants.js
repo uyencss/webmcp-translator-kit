@@ -22,6 +22,7 @@
   const PATCH_GROUP_SIZE = 64;
   const MAX_BATCH_ITEMS = 64;
   const MAX_BATCH_BYTES = 24576; // 24 KiB
+  const MAX_BATCH_CODE_POINTS = 11000; // Safe margin below rateLimits.tab.maxSourceCodePoints (12000)
   const MAX_IN_FLIGHT_BATCHES = 2; // ≤2 batch in-flight concurrency limit
   const SCROLL_DEBOUNCE_MS = 250;
   const throttle = {
@@ -91,6 +92,7 @@
     widget_hint: 'Mở popup để cấu hình key/quyền/model',
     widget_warn_no_perm: 'Thiếu quyền host! Mở popup để cấp quyền.',
     widget_warn_no_key: 'Chưa cấu hình API key! Mở popup để nhập key.',
+    err_data_consent_required: 'Chưa đồng ý điều khoản dữ liệu — vui lòng chấp thuận để dịch.',
     fav_empty_hint_dropdown: 'Chưa có model yêu thích (đang hiện tất cả)',
     config_fab_size_label: 'Cỡ icon nổi'
   };

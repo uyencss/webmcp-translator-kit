@@ -59,6 +59,43 @@ export async function checkBaseUrlPermission({
 
 let _revalidateModelsPromise = null;
 
+async function persistModelListCacheIfCurrent({
+  baseURL,
+  fingerprint,
+  models,
+  fetchedAt,
+  getStoredSettings,
+  getStoredApiKey,
+  explicitOverride = false
+}) {
+  if (!explicitOverride && typeof getStoredSettings === 'function' && typeof getStoredApiKey === 'function') {
+    try {
+      const latestSettings = await getStoredSettings({ persistMigration: false });
+      const latestBaseURL = latestSettings?.baseURL || '';
+      const latestKey = await getStoredApiKey();
+      const latestFingerprint = await computeKeyFingerprint(latestKey, latestBaseURL);
+      if (latestBaseURL !== baseURL || latestFingerprint !== fingerprint) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
+      await chrome.storage.local.set({
+        modelListCache: {
+          baseURL,
+          keyFingerprint: fingerprint,
+          models,
+          fetchedAt
+        }
+      });
+    }
+  } catch {}
+  return true;
+}
+
 export async function listModelsWithContext(options = {}, {
   router,
   ensureStorageAccess,
@@ -88,6 +125,12 @@ export async function listModelsWithContext(options = {}, {
 
   const apiKey = (options && options.apiKey) || (typeof getStoredApiKey === 'function' ? (await getStoredApiKey()) : '');
   const baseURL = (options && options.baseURL) || settings.baseURL || '';
+  const explicitOverride = Boolean((options && options.baseURL) || (options && options.apiKey));
+
+  // Missing baseURL must return MISSING_CONFIG rather than INSECURE_ENDPOINT_BLOCKED
+  if (!baseURL) {
+    return await router.listModels({ forceRefresh, baseURL, apiKey });
+  }
 
   // P1-2: Centralized HTTPS/loopback guard — remote http chặn + lỗi rõ ngay cả khi cache stale
   const basePermError = await checkBaseUrlPermission({
@@ -97,7 +140,7 @@ export async function listModelsWithContext(options = {}, {
   });
   if (basePermError) return basePermError;
 
-  if (!baseURL || !apiKey) {
+  if (!apiKey) {
     return await router.listModels({ forceRefresh, baseURL, apiKey });
   }
 
@@ -126,13 +169,14 @@ export async function listModelsWithContext(options = {}, {
     const fetchRes = await router.listModels({ forceRefresh: true, baseURL, apiKey });
     if (fetchRes && Array.isArray(fetchRes.models)) {
       const fetchedAt = Date.now();
-      await chrome.storage.local.set({
-        modelListCache: {
-          baseURL,
-          keyFingerprint: fingerprint,
-          models: fetchRes.models,
-          fetchedAt
-        }
+      await persistModelListCacheIfCurrent({
+        baseURL,
+        fingerprint,
+        models: fetchRes.models,
+        fetchedAt,
+        getStoredSettings,
+        getStoredApiKey,
+        explicitOverride
       });
       return { models: fetchRes.models, stale: false, fetchedAt };
     }
@@ -171,15 +215,16 @@ export async function listModelsWithContext(options = {}, {
           const fetchRes = await router.listModels({ forceRefresh: true, baseURL, apiKey });
           if (fetchRes && Array.isArray(fetchRes.models)) {
             const fetchedAt = Date.now();
-            await chrome.storage.local.set({
-              modelListCache: {
-                baseURL,
-                keyFingerprint: fingerprint,
-                models: fetchRes.models,
-                fetchedAt
-              }
+            const stillCurrent = await persistModelListCacheIfCurrent({
+              baseURL,
+              fingerprint,
+              models: fetchRes.models,
+              fetchedAt,
+              getStoredSettings,
+              getStoredApiKey,
+              explicitOverride
             });
-            if (typeof notifyModelsUpdated === 'function') {
+            if (stillCurrent && typeof notifyModelsUpdated === 'function') {
               notifyModelsUpdated({ models: fetchRes.models, fetchedAt });
             }
           }
@@ -201,13 +246,14 @@ export async function listModelsWithContext(options = {}, {
   const fetchRes = await router.listModels({ forceRefresh: true, baseURL, apiKey });
   if (fetchRes && Array.isArray(fetchRes.models)) {
     const fetchedAt = Date.now();
-    await chrome.storage.local.set({
-      modelListCache: {
-        baseURL,
-        keyFingerprint: fingerprint,
-        models: fetchRes.models,
-        fetchedAt
-      }
+    await persistModelListCacheIfCurrent({
+      baseURL,
+      fingerprint,
+      models: fetchRes.models,
+      fetchedAt,
+      getStoredSettings,
+      getStoredApiKey,
+      explicitOverride
     });
     return { models: fetchRes.models, stale: false, fetchedAt };
   }

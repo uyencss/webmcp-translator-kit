@@ -126,6 +126,7 @@ export function renderFavoritesView({
       const modelSpan = document.createElement('span');
       modelSpan.className = 'favorite-model-name';
       modelSpan.textContent = modelId;
+      modelSpan.title = modelId;
       itemRow.appendChild(modelSpan);
 
       const deleteBtn = document.createElement('button');
@@ -182,8 +183,10 @@ export async function handleAddFavoriteAction({
     return;
   }
   if (btnAddFavorite) btnAddFavorite.disabled = true;
+  let added = false;
   try {
     await saveFavoriteToggle(scopeKey, modelId, true);
+    added = true;
     if (typeof onAfterChange === 'function') onAfterChange();
     setConfigMsg(configMessageFavorites, t(currentUiLocale, 'fav_added_success'));
   } catch (err) {
@@ -191,7 +194,8 @@ export async function handleAddFavoriteAction({
   } finally {
     if (btnAddFavorite && typeof getAvailableModelsToAdd === 'function') {
       const remaining = getAvailableModelsToAdd(scopeKey);
-      btnAddFavorite.disabled = (remaining.length === 0 || (bucket.length + 1) >= 50);
+      const effectiveCount = added ? bucket.length + 1 : bucket.length;
+      btnAddFavorite.disabled = (remaining.length === 0 || effectiveCount >= 50);
     }
   }
 }

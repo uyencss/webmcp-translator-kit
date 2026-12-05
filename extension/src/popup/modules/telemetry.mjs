@@ -16,8 +16,8 @@ export function formatDetail(state, data = {}, {
   const elapsed = formatElapsed(data.elapsedMs);
   let modelStr = '';
   if (data.actualModel) {
-    if (typeof data.fallbackIndex === 'number' && data.fallbackIndex >= 0) {
-      modelStr = `${data.actualModel} (fallback ${data.fallbackIndex + 1})`;
+    if (typeof data.fallbackIndex === 'number' && data.fallbackIndex > 0) {
+      modelStr = `${data.actualModel} (fallback ${data.fallbackIndex})`;
     } else {
       modelStr = data.actualModel;
     }
@@ -190,4 +190,34 @@ export function resolveStatusPresentation(state, detail = '', data = null, { cur
   }
 
   return { iconSvg, shortText, fullDetail };
+}
+
+export function buildStatusErrorPayload(st, errObj) {
+  return {
+    error: errObj,
+    elapsedMs: st.elapsedMs,
+    model: st.model,
+    actualModel: st.actualModel,
+    fallbackIndex: st.fallbackIndex
+  };
+}
+
+export function pollTranslatingQueueStatus({ tabId, st, t, currentUiLocale, updateStatus }) {
+  chrome.runtime.sendMessage({ action: 'GET_QUEUE_STATUS', tabId }, (qResp) => {
+    if (qResp && qResp.queued) {
+      const remSec = Math.max(1, Math.ceil((qResp.retryAfterMs || 0) / 1000));
+      updateStatus('translating', t(currentUiLocale, 'detail_waiting_quota', { sec: remSec }));
+    } else {
+      const tApplied = (typeof st.totalCollected === 'number' && (st.totalApplied || 0) > st.totalCollected)
+        ? st.totalCollected
+        : (st.totalApplied || 0);
+      const progressDetail = (typeof st.totalCollected === 'number' && st.totalCollected > 0)
+        ? t(currentUiLocale, 'detail_translating_nodes', { applied: tApplied, collected: st.totalCollected })
+        : t(currentUiLocale, 'status_translating');
+      const retrySuffix = st.lastError && st.lastError.code
+        ? t(currentUiLocale, 'detail_last_error_retry_paren', { code: st.lastError.code })
+        : '';
+      updateStatus('translating', progressDetail + retrySuffix);
+    }
+  });
 }

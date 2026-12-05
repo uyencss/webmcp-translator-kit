@@ -4,10 +4,6 @@
 import { normalizeOrigin } from '../../consent.mjs';
 
 export function createTypedError(code, message, retryable, details = {}) {
-  const err = new Error(message);
-  err.code = code;
-  err.retryable = Boolean(retryable);
-  err.details = details;
   return {
     error: {
       code,
@@ -31,6 +27,11 @@ export function isPrivilegedSender(sender) {
     return true;
   }
   return false;
+}
+
+export function isTopFrameOrPrivilegedSender(sender) {
+  if (isPrivilegedSender(sender)) return true;
+  return Boolean(sender && sender.tab && typeof sender.tab.id === 'number' && sender.frameId === 0);
 }
 
 export function verifyWidgetSender(sender) {

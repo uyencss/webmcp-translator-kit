@@ -53,10 +53,16 @@
 .btn-site-enable {
   width: 22px;
   height: 22px;
+  padding: 0;
   border-radius: 4px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
+}
+
+.btn-site-enable:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
 .btn-site-enable:hover:not(:disabled) {
@@ -105,6 +111,10 @@
   min-height: 0;
   height: 100%;
 }
+.log-card .compact-header {
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-hairline);
+}
 .log-list {
   display: flex;
   flex-direction: column;
@@ -115,7 +125,10 @@
   overflow-y: auto;
   overflow-x: hidden;
   margin-top: 6px;
-  padding-right: 2px;
+  padding: 2px 4px 2px 0;
+}
+.log-list:focus {
+  outline: none;
 }
 .log-empty {
   padding: 36px 16px;
@@ -136,11 +149,11 @@
   border: 1px solid var(--border-hairline);
   background: rgba(255, 255, 255, 0.025);
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 9px 10px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  transition: all 0.2s ease;
+  gap: 5px;
+  transition: border-color 0.15s ease, background 0.15s ease;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 .log-item:hover {
@@ -150,19 +163,27 @@
 .log-item.highlight {
   border-color: #ef4444;
   background: rgba(239, 68, 68, 0.08);
-  box-shadow: 0 0 12px rgba(239, 68, 68, 0.25);
-  animation: logPulse 1.5s ease-in-out infinite;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.22);
+  animation: logPulse 1.4s ease-in-out 2;
 }
 @keyframes logPulse {
   0%, 100% { border-color: #ef4444; }
-  50% { border-color: #f87171; box-shadow: 0 0 12px rgba(239, 68, 68, 0.4); }
+  50% { border-color: #f87171; box-shadow: 0 0 10px rgba(239, 68, 68, 0.35); }
 }
 .log-item-header {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   width: 100%;
+  min-width: 0;
+}
+.log-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 .log-time,
 .log-item-time {
@@ -184,6 +205,23 @@
   letter-spacing: 0.02em;
   flex-shrink: 0;
 }
+.log-item.is-aborted .log-code,
+.log-item.is-aborted .log-item-code {
+  color: var(--status-amber);
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+.log-count {
+  font-size: 10px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-hairline);
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
 .log-model,
 .log-item-model {
   font-size: 10px;
@@ -193,7 +231,7 @@
   padding: 1px 6px;
   border-radius: 4px;
   border: 1px solid var(--border-hairline);
-  max-width: 140px;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -208,7 +246,11 @@
   padding: 6px 9px;
   border-radius: 6px;
   border-left: 2px solid rgba(239, 68, 68, 0.6);
-  margin-top: 2px;
+  margin-top: 1px;
+}
+.log-item.is-aborted .log-message,
+.log-item.is-aborted .log-item-msg {
+  border-left-color: rgba(245, 158, 11, 0.6);
 }
 .log-item-actions {
   display: flex;
@@ -216,8 +258,10 @@
   margin-top: 2px;
 }
 .log-retry-btn {
+  flex: 0 0 auto;
   font-size: 10.5px;
-  padding: 3px 10px;
+  padding: 2px 8px;
+  height: 22px;
   border-radius: 5px;
   background: rgba(59, 130, 246, 0.12);
   border: 1px solid rgba(59, 130, 246, 0.35);
@@ -226,13 +270,20 @@
   font-weight: 500;
   white-space: nowrap;
   margin-left: auto;
-  flex-shrink: 0;
   transition: all 0.15s ease;
 }
-.log-retry-btn:hover {
+.log-retry-btn:hover:not(:disabled) {
   background: rgba(59, 130, 246, 0.25);
   border-color: var(--accent-blue);
   color: #ffffff;
+}
+.log-retry-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+.log-retry-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* Footer status error pointer */

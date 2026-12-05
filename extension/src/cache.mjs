@@ -212,10 +212,16 @@ export function pruneL2Cache(trCache, incomingBytes = 0, {
   });
 
   for (const k of sortedKeys) {
+    const val = trCache[k];
     delete trCache[k];
-    curBytes = countUtf8Bytes(JSON.stringify(trCache));
+    // Subtract per-entry JSON size in O(1) instead of re-stringifying whole cache every iteration
+    const estRemoved = countUtf8Bytes(JSON.stringify(k)) + countUtf8Bytes(JSON.stringify(val)) + 2;
+    curBytes = Math.max(2, curBytes - estRemoved);
     if (curBytes + incomingBytes <= maxSizeBytes) {
-      break;
+      curBytes = countUtf8Bytes(JSON.stringify(trCache));
+      if (curBytes + incomingBytes <= maxSizeBytes) {
+        break;
+      }
     }
   }
 

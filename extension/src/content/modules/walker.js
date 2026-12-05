@@ -2,39 +2,77 @@
 // Architecture Contract: Compiled into extension/src/content.js via scripts/sync-content.mjs
 // Content scripts run in an isolated world; modules share file-level closure scope.
 
-  function isHidden(el) {
+  function isHidden(el, hiddenCache) {
+    const chain = [];
     let cur = el;
     while (cur && cur.nodeType === 1) {
-      if (cur.hasAttribute('hidden')) return true;
-      if (cur.hasAttribute('aria-hidden') && cur.getAttribute('aria-hidden') === 'true') return true;
-      if (cur.hasAttribute('data-private')) return true;
+      if (hiddenCache && hiddenCache.has(cur)) {
+        const cached = hiddenCache.get(cur);
+        for (const n of chain) hiddenCache.set(n, cached);
+        return cached;
+      }
+      chain.push(cur);
+      if (cur.hasAttribute('hidden')) {
+        if (hiddenCache) for (const n of chain) hiddenCache.set(n, true);
+        return true;
+      }
+      if (cur.hasAttribute('aria-hidden') && cur.getAttribute('aria-hidden') === 'true') {
+        if (hiddenCache) for (const n of chain) hiddenCache.set(n, true);
+        return true;
+      }
+      if (cur.hasAttribute('data-private')) {
+        if (hiddenCache) for (const n of chain) hiddenCache.set(n, true);
+        return true;
+      }
       let cs = null;
       try { cs = window.getComputedStyle(cur); } catch (e) { cs = null; }
-      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) return true;
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) {
+        if (hiddenCache) for (const n of chain) hiddenCache.set(n, true);
+        return true;
+      }
       cur = cur.parentElement;
     }
+    if (hiddenCache) for (const n of chain) hiddenCache.set(n, false);
     return false;
   }
 
-  function eligibleTextNode(tn) {
+  function eligibleTextNode(tn, hiddenCache) {
     if (!tn || tn.nodeType !== 3) return false;
     const text = tn.nodeValue;
     if (text == null || !/\S/.test(text)) return false;
     const parent = tn.parentElement;
     if (!parent) return false;
-    if (SKIP_TAGS[parent.tagName]) return false;
+    const parentTag = (parent.tagName || '').toUpperCase();
+    if (SKIP_TAGS[parentTag] || parentTag === 'SVG' || parentTag === 'MATH') return false;
 
     let cur = parent;
     while (cur && cur.nodeType === 1) {
       if (cur.id === '__wmt-widget-host' || (cur.hasAttribute && cur.hasAttribute('data-wmt-ignore'))) return false;
-      if (SKIP_TAGS[cur.tagName]) return false;
+      if (cur.translate === false) return false;
+      const upperTag = (cur.tagName || '').toUpperCase();
+      if (SKIP_TAGS[upperTag] || upperTag === 'SVG' || upperTag === 'MATH') return false;
       if (cur.isContentEditable) return false;
-      if (cur.tagName === 'INPUT' || cur.tagName === 'TEXTAREA') return false;
+      if (upperTag === 'INPUT' || upperTag === 'TEXTAREA') return false;
       cur = cur.parentElement;
     }
 
-    if (isHidden(parent)) return false;
+    if (isHidden(parent, hiddenCache)) return false;
     return true;
+  }
+
+  function pruneDisconnectedRecs() {
+    idToRec.forEach((rec, id) => {
+      if (!rec || !rec.node || !rec.node.isConnected) {
+        idToRec.delete(id);
+        restoreKept.delete(id);
+      }
+    });
+    restoreKept.forEach((rec, id) => {
+      if (!rec || !rec.node || !rec.node.isConnected) {
+        restoreKept.delete(id);
+        idToRec.delete(id);
+      }
+    });
   }
 
   function ensureRec(tn) {
@@ -73,6 +111,16 @@
     rec.expectedApply = null;
     rec.expectedRestore = null;
     restoreKept.delete(rec.id);
+    if (typeof scrollSession !== 'undefined' && scrollSession) {
+      if (scrollSession.blockedIds) scrollSession.blockedIds.delete(rec.id);
+      if (scrollSession.failedIds && scrollSession.failedIds.delete(rec.id)) {
+        if (lastTranslateStatus.totalFailed > 0) {
+          lastTranslateStatus.totalFailed--;
+        }
+      }
+      if (scrollSession.abortedIds) scrollSession.abortedIds.delete(rec.id);
+      if (scrollSession.fallbackConsumedIds) scrollSession.fallbackConsumedIds.delete(rec.id);
+    }
     rec.revision++;
     return true;
   }
@@ -82,11 +130,12 @@
     if (root.id === '__wmt-widget-host' || (root.hasAttribute && root.hasAttribute('data-wmt-ignore'))) {
       return [];
     }
+    const hiddenCache = typeof WeakMap === 'function' ? new WeakMap() : null;
     const out = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
     let tn;
     while ((tn = walker.nextNode())) {
-      if (!eligibleTextNode(tn)) continue;
+      if (!eligibleTextNode(tn, hiddenCache)) continue;
       const rec = ensureRec(tn);
       refreshIfExternallyModified(rec);
       if (rec.translated !== null && tn.nodeValue === rec.translated) continue;
@@ -101,7 +150,14 @@
   }
 
   function lookup(id) {
-    return idToRec.get(id) || null;
+    const rec = idToRec.get(id);
+    if (!rec) return null;
+    if (!rec.node || !rec.node.isConnected) {
+      idToRec.delete(id);
+      restoreKept.delete(id);
+      return null;
+    }
+    return rec;
   }
 
   // Throttled application of translation results in groups
@@ -130,16 +186,19 @@
           skipped.push({ id: r?.id, reason: 'INVALID_SCHEMA' });
           continue;
         }
-        const rec = lookup(r.id);
-        if (!rec) {
+        const rawRec = idToRec.get(r.id);
+        if (!rawRec) {
           skipped.push({ id: r.id, reason: 'UNKNOWN_ID' });
           continue;
         }
-        const node = rec.node;
-        if (!node.isConnected) {
+        const node = rawRec.node;
+        if (!node || !node.isConnected) {
+          idToRec.delete(r.id);
+          restoreKept.delete(r.id);
           skipped.push({ id: r.id, reason: 'DETACHED' });
           continue;
         }
+        const rec = rawRec;
         refreshIfExternallyModified(rec);
         if (r.revision !== rec.revision) {
           skipped.push({ id: r.id, reason: 'REVISION_MISMATCH' });

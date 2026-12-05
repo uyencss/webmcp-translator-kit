@@ -12,6 +12,7 @@ export function createTabLifecycleManager({
   resolveTabPolicy,
   getStoredSites,
   getStoredTabOverrides,
+  updateTabOverrides,
   getStoredSettings,
   checkDataConsentAccepted,
   getEffectivePolicy,
@@ -39,12 +40,22 @@ export function createTabLifecycleManager({
         tabQueues.delete(idNum);
       }
       if (!chrome.storage || !chrome.storage.session) return;
-      const res = await chrome.storage.session.get(['tab_overrides']);
-      const overrides = res.tab_overrides || {};
       const key = String(tabId);
-      if (key in overrides) {
-        delete overrides[key];
-        await chrome.storage.session.set({ tab_overrides: overrides });
+      if (typeof updateTabOverrides === 'function') {
+        await updateTabOverrides((overrides) => {
+          if (key in overrides) {
+            delete overrides[key];
+            return true;
+          }
+          return false;
+        });
+      } else {
+        const res = await chrome.storage.session.get(['tab_overrides']);
+        const overrides = res.tab_overrides || {};
+        if (key in overrides) {
+          delete overrides[key];
+          await chrome.storage.session.set({ tab_overrides: overrides });
+        }
       }
       await chrome.storage.session.remove([`rate:tab:${tabId}`, `rate:tab:${idNum}`]);
     } catch {

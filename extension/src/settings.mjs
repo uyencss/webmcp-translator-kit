@@ -148,10 +148,12 @@ export function clampRateLimitValues({ tabMaxBatches, siteMaxBatches, providerCo
   };
 }
 
+export const DEFAULT_MODEL = 'ag/gemini-3.1-pro-low';
+
 export const DEFAULT_SETTINGS = Object.freeze({
   version: SETTINGS_VERSION,
   baseURL: 'http://localhost:8080/v1',
-  model: 'ag/gemini-3.1-pro-low',
+  model: DEFAULT_MODEL,
   fallbacks: Object.freeze([]),
   favoriteModels: Object.freeze([]),
   favoriteModelsByBaseURL: Object.freeze({}),

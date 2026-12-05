@@ -11,9 +11,9 @@ import {
   originToMatchPattern,
   calculateReconcileDiff
 } from '../../permissions.mjs';
-import { normalizePerSiteConfig } from '../../settings.mjs';
+import { normalizePerSiteConfig, DEFAULT_MODEL } from '../../settings.mjs';
 
-export function resolveEffectiveSiteConfig(settings, origin, defaultModel = 'ag/gemini-3.1-pro-low') {
+export function resolveEffectiveSiteConfig(settings, origin, defaultModel = DEFAULT_MODEL) {
   const autoSites = Array.isArray(settings.autoTranslateSites) ? settings.autoTranslateSites : [];
   const raw = autoSites.find((e) => (typeof e === 'string' ? e : e?.origin) === origin);
   const siteConfig = raw ? (normalizePerSiteConfig(raw) || {
@@ -342,29 +342,70 @@ export function abortOriginWork({ origin, abortReason, activeBatchControllers, t
 }
 
 export function abortRevokedAutoTranslateOrigins({ oldSites = [], newSites = [], activeBatchControllers, tabQueues }) {
-  const toOriginSet = (list) => new Set(
-    (list || [])
-      .filter((s) => (typeof s === 'string' ? true : s.autoStart !== false))
-      .map((s) => {
-        const raw = typeof s === 'string' ? s : s.origin;
-        return normalizeOrigin(raw) || raw;
-      })
-      .filter(Boolean)
-  );
-  const oldAutoOrigins = toOriginSet(oldSites);
-  const newAutoOrigins = toOriginSet(newSites);
-  for (const oldOrigin of oldAutoOrigins) {
-    if (!newAutoOrigins.has(oldOrigin)) {
+  const toConfigMap = (list) => {
+    const map = new Map();
+    for (const s of (list || [])) {
+      const norm = normalizePerSiteConfig(s);
+      if (norm && norm.origin) {
+        map.set(norm.origin, norm);
+      }
+    }
+    return map;
+  };
+  const oldMap = toConfigMap(oldSites);
+  const newMap = toConfigMap(newSites);
+  for (const [origin, oldCfg] of oldMap.entries()) {
+    const newCfg = newMap.get(origin);
+    const wasAuto = oldCfg.autoStart !== false;
+    const isAuto = Boolean(newCfg && newCfg.autoStart !== false);
+    if (wasAuto && !isAuto) {
       abortOriginWork({
-        origin: oldOrigin,
+        origin,
         abortReason: 'auto_translate_disabled',
         activeBatchControllers,
         tabQueues,
-        makeQueueError: (origin) => createTypedError(
+        makeQueueError: (orig) => createTypedError(
           'ABORTED',
           'Translation aborted because auto-translate was disabled for this site',
           false,
-          { origin, reason: 'auto_translate_disabled' }
+          { origin: orig, reason: 'auto_translate_disabled' }
+        )
+      });
+      continue;
+    }
+    if (newCfg && (
+      oldCfg.mode !== newCfg.mode ||
+      oldCfg.model !== newCfg.model ||
+      oldCfg.sourceLanguage !== newCfg.sourceLanguage ||
+      oldCfg.targetLanguage !== newCfg.targetLanguage
+    )) {
+      abortOriginWork({
+        origin,
+        abortReason: 'site_config_changed',
+        activeBatchControllers,
+        tabQueues,
+        makeQueueError: (orig) => createTypedError(
+          'ABORTED',
+          'Translation aborted because per-site settings changed',
+          false,
+          { origin: orig, reason: 'site_config_changed' }
+        )
+      });
+    }
+  }
+  // Also abort origins newly added with explicit per-site override fields
+  for (const [origin, newCfg] of newMap.entries()) {
+    if (!oldMap.has(origin) && (newCfg.mode !== 'inherit' || newCfg.model || newCfg.sourceLanguage || newCfg.targetLanguage)) {
+      abortOriginWork({
+        origin,
+        abortReason: 'site_config_changed',
+        activeBatchControllers,
+        tabQueues,
+        makeQueueError: (orig) => createTypedError(
+          'ABORTED',
+          'Translation aborted because per-site settings changed',
+          false,
+          { origin: orig, reason: 'site_config_changed' }
         )
       });
     }
@@ -485,6 +526,7 @@ export async function handleSetTabOverrideAction({
   sender,
   message,
   resolveTabPolicy,
+  updateTabOverrides,
   activeBatchControllers,
   tabQueues,
   notifyAllWidgetStateChanged
@@ -516,15 +558,33 @@ export async function handleSetTabOverrideAction({
   if (!chrome.storage || !chrome.storage.session) {
     return createTypedError('CONSENT_STATE_UNAVAILABLE', 'chrome.storage.session unavailable', false, { tabId });
   }
-  const res = await chrome.storage.session.get(['tab_overrides']);
-  const tabOverrides = res.tab_overrides || {};
   const key = String(tabId);
-  if (val === 'on' || val === 'off') {
-    tabOverrides[key] = val;
+  if (typeof updateTabOverrides === 'function') {
+    await updateTabOverrides((tabOverrides) => {
+      if (val === 'on' || val === 'off') {
+        tabOverrides[key] = val;
+      } else {
+        delete tabOverrides[key];
+      }
+      return true;
+    });
   } else {
-    delete tabOverrides[key];
+    try {
+      const res = await chrome.storage.session.get(['tab_overrides']);
+      const tabOverrides = res.tab_overrides || {};
+      if (val === 'on' || val === 'off') {
+        tabOverrides[key] = val;
+      } else {
+        delete tabOverrides[key];
+      }
+      await chrome.storage.session.set({ tab_overrides: tabOverrides });
+    } catch (err) {
+      return createTypedError('CONSENT_STATE_UNAVAILABLE', 'Failed to persist tab override', false, {
+        tabId,
+        reason: err && err.message ? String(err.message) : 'Storage write error'
+      });
+    }
   }
-  await chrome.storage.session.set({ tab_overrides: tabOverrides });
 
   if (val === 'off') {
     for (const [reqId, active] of activeBatchControllers.entries()) {
@@ -563,7 +623,7 @@ export async function handleCancelPendingAction({
     ? sender.tab.id
     : (typeof message.tabId === 'number' ? message.tabId : null);
 
-  if (!tabId) {
+  if (typeof tabId !== 'number') {
     return { ok: true, cancelled: 0 };
   }
 

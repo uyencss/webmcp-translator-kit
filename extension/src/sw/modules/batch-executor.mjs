@@ -20,6 +20,12 @@ export function resolveAttemptCache({
     targetLanguage: payload.targetLanguage || storedSettings.targetLanguage || 'vi',
     promptVersion: PROMPT_VERSION
   };
+  if (storedSettings.cacheEnabled === false) {
+    return {
+      remainingMisses: misses.map((m) => ({ ...m, key: cacheKey(m.item, attemptCacheContext) })),
+      attemptCacheContext
+    };
+  }
   const remainingMisses = [];
   for (const m of misses) {
     const normText = normalizeSourceText(m.item?.text);
@@ -114,7 +120,7 @@ export function commitTranslatedCache({
   enqueueL2Cache,
   isL2MemoryOnly
 }) {
-  if (newlyTranslatedItems.length === 0) return;
+  if (newlyTranslatedItems.length === 0 || storedSettings.cacheEnabled === false) return;
   const actualCacheContext = {
     baseURL: actualBaseURL || '',
     model: actualModel,

@@ -85,21 +85,28 @@
 }
 
 .select-mini {
-  background: var(--surface-input);
+  background-color: var(--surface-input);
+  background-position: right 4px center;
+  background-size: 10px;
   border: 1px solid var(--border-hairline);
   border-radius: 4px;
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 10.5px;
-  padding: 1px 4px;
+  padding: 1px 18px 1px 5px;
   height: 22px;
   outline: none;
   cursor: pointer;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .select-mini:focus {
   border-color: var(--accent-blue);
+}
+
+.select-mini:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
 .mini-toggle {
@@ -171,6 +178,11 @@
   background: rgba(239, 68, 68, 0.15);
   color: var(--status-red);
   border-color: rgba(239, 68, 68, 0.3);
+}
+
+.btn-site-delete:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
 .site-chip {
@@ -439,6 +451,10 @@
 
 .text-muted {
   color: var(--text-muted);
+}
+
+.text-warning {
+  color: var(--status-amber);
 }
 
 .text-danger {

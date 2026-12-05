@@ -2,6 +2,7 @@
 // Manages in-page FAB widget state dispatch, position saving, mode and enable toggles.
 
 import { normalizeOrigin, getEffectivePolicy } from '../../consent.mjs';
+import { DEFAULT_MODEL as SETTINGS_DEFAULT_MODEL, CURRENT_DATA_CONSENT_VERSION } from '../../settings.mjs';
 import { createTypedError, verifyWidgetSender } from './security.mjs';
 
 export function pushWidgetStateChanged(tabId, state) {
@@ -67,7 +68,7 @@ export async function handleWidgetGetStateAction({
   permissionContains,
   resolveEffectiveSiteConfig,
   checkDataConsentAccepted,
-  DEFAULT_MODEL,
+  DEFAULT_MODEL = SETTINGS_DEFAULT_MODEL,
   normalizeBaseURLKey
 }) {
   const gate = verifyWidgetSender(sender);
@@ -174,21 +175,37 @@ export async function handleWidgetSetEnabledAction({
   ensureStorageAccess,
   getStoredSites,
   getStoredTabOverrides,
+  updateTabOverrides,
   permissionContains,
   activeBatchControllers,
   tabQueues,
   getStoredSettings,
   getStoredApiKey,
-  resolveEffectiveSiteConfig
+  resolveEffectiveSiteConfig,
+  checkDataConsentAccepted
 }) {
   const gate = verifyWidgetSender(sender);
   if (!gate.ok) return gate.error;
 
   await ensureStorageAccess();
+  const settings = await getStoredSettings();
+  const consentAccepted = typeof checkDataConsentAccepted === 'function'
+    ? checkDataConsentAccepted(settings)
+    : true;
+
+  if (message.enabled && !consentAccepted) {
+    return createTypedError(
+      'DATA_CONSENT_REQUIRED',
+      'Data consent not accepted — please accept terms in popup before translating',
+      false,
+      { dataConsentVersion: CURRENT_DATA_CONSENT_VERSION }
+    );
+  }
+
   const sites = await getStoredSites();
-  const tabOverrides = await getStoredTabOverrides();
   const siteEnabled = Boolean(sites[gate.origin]);
 
+  let tabOverrides;
   if (message.enabled) {
     const hasPerm = await permissionContains(gate.origin);
     if (!hasPerm) {
@@ -199,9 +216,27 @@ export async function handleWidgetSetEnabledAction({
         { origin: gate.origin, permissionType: 'host' }
       );
     }
-    tabOverrides[String(gate.tabId)] = 'on';
+    if (typeof updateTabOverrides === 'function') {
+      tabOverrides = await updateTabOverrides((overrides) => {
+        overrides[String(gate.tabId)] = 'on';
+        return true;
+      });
+    } else {
+      tabOverrides = await getStoredTabOverrides();
+      tabOverrides[String(gate.tabId)] = 'on';
+      await chrome.storage.session.set({ tab_overrides: tabOverrides });
+    }
   } else {
-    tabOverrides[String(gate.tabId)] = 'off';
+    if (typeof updateTabOverrides === 'function') {
+      tabOverrides = await updateTabOverrides((overrides) => {
+        overrides[String(gate.tabId)] = 'off';
+        return true;
+      });
+    } else {
+      tabOverrides = await getStoredTabOverrides();
+      tabOverrides[String(gate.tabId)] = 'off';
+      await chrome.storage.session.set({ tab_overrides: tabOverrides });
+    }
     for (const [reqId, active] of activeBatchControllers.entries()) {
       if (active.tabId === gate.tabId) {
         try { active.controller.abort('tab_disabled'); } catch {}
@@ -223,11 +258,8 @@ export async function handleWidgetSetEnabledAction({
     }
   }
 
-  await chrome.storage.session.set({ tab_overrides: tabOverrides });
-
   const tabOverride = tabOverrides[String(gate.tabId)] || null;
   const effective = getEffectivePolicy({ tabOverride, siteEnabled });
-  const settings = await getStoredSettings();
   const hasKey = Boolean(await getStoredApiKey());
   const hasPerm = await permissionContains(gate.origin);
   const posRes = await chrome.storage.local.get(['widgetPositions']);
@@ -243,6 +275,7 @@ export async function handleWidgetSetEnabledAction({
     sourceLanguage: eff.sourceLanguage,
     targetLanguage: eff.targetLanguage,
     model: eff.model,
+    dataConsentAccepted: consentAccepted,
     widgetVisible: settings.widgetVisible ?? true,
     position: widgetPositions[gate.origin] || null,
     hasKey,
