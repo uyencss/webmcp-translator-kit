@@ -39,7 +39,7 @@ export default Object.freeze({
   "status_error": "错误",
   "status_error_detail": "处理过程中发生错误。",
   "status_timeout_default": "请求超时",
-  "footer_version": "v0.1.4",
+  "footer_version": "v0.1.5",
   "src_lang_label": "源语言",
   "tgt_lang_label": "目标语言",
   "src_lang_aria": "源语言",

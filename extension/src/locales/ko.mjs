@@ -39,7 +39,7 @@ export default Object.freeze({
   "status_error": "오류",
   "status_error_detail": "처리 중 오류가 발생했습니다.",
   "status_timeout_default": "시간 초과되었습니다",
-  "footer_version": "v0.1.4",
+  "footer_version": "v0.1.5",
   "src_lang_label": "출발어",
   "tgt_lang_label": "도착어",
   "src_lang_aria": "출발 언어",

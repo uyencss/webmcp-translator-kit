@@ -302,9 +302,9 @@ test('Logic P1: theme-manager skips placeholder on <select> and updates consent 
   assert.equal(modalTitle.textContent, t('en', 'consent_modal_title'));
 });
 
-test('i18n P1: all 7 locales updated to v0.1.4 and modern menu path with full parity', () => {
+test('i18n P1: all 7 locales updated to v0.1.5 and modern menu path with full parity', () => {
   for (const loc of SUPPORTED_UI_LOCALES) {
-    assert.equal(MESSAGES[loc].footer_version, 'v0.1.4', `${loc}.footer_version must be v0.1.4`);
+    assert.equal(MESSAGES[loc].footer_version, 'v0.1.5', `${loc}.footer_version must be v0.1.5`);
     assert.ok(MESSAGES[loc].status_no_key_detail.includes('⋯'), `${loc}.status_no_key_detail must point to ⋯ menu path`);
   }
   assert.ok(!MESSAGES.vi.err_opt_in_required.includes('ở trên'), 'vi err_opt_in_required must not reference removed toggle');

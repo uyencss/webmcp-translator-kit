@@ -39,7 +39,7 @@ export default Object.freeze({
   "status_error": "Ошибка",
   "status_error_detail": "Произошла ошибка при обработке.",
   "status_timeout_default": "Время ожидания истекло",
-  "footer_version": "v0.1.4",
+  "footer_version": "v0.1.5",
   "src_lang_label": "Исходный",
   "tgt_lang_label": "Целевой",
   "src_lang_aria": "Исходный язык",

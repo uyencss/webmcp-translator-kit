@@ -39,7 +39,7 @@ export default Object.freeze({
   "status_error": "エラー",
   "status_error_detail": "処理中にエラーが発生しました。",
   "status_timeout_default": "タイムアウトしました",
-  "footer_version": "v0.1.4",
+  "footer_version": "v0.1.5",
   "src_lang_label": "翻訳元",
   "tgt_lang_label": "翻訳先",
   "src_lang_aria": "翻訳元の言語",

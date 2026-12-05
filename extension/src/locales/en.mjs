@@ -39,7 +39,7 @@ export default Object.freeze({
   "status_error": "Error",
   "status_error_detail": "An error occurred during processing.",
   "status_timeout_default": "Timed out",
-  "footer_version": "v0.1.4",
+  "footer_version": "v0.1.5",
   "src_lang_label": "Source",
   "tgt_lang_label": "Target",
   "src_lang_aria": "Source language",

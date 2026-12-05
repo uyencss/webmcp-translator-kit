@@ -39,7 +39,7 @@ export default Object.freeze({
   "status_error": "Lỗi",
   "status_error_detail": "Đã xảy ra lỗi trong quá trình xử lý.",
   "status_timeout_default": "Quá thời gian chờ",
-  "footer_version": "v0.1.4",
+  "footer_version": "v0.1.5",
   "src_lang_label": "Nguồn",
   "tgt_lang_label": "Đích",
   "src_lang_aria": "Ngôn ngữ nguồn",

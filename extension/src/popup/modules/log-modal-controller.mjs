@@ -8,7 +8,7 @@ export function getAppVersion() {
       if (typeof ver === 'string' && ver.trim()) return `v${ver.trim()}`;
     }
   } catch {}
-  return 'v0.1.4';
+  return 'v0.1.5';
 }
 
 export function sendRuntimeMessage(message) {
