@@ -25,7 +25,7 @@ import { buildExportPayload, executeExportConfig, saveKeysFromInputs } from './p
 import { setBackgroundInertState, isElementVisibleAndInteractable, trapFocusInModal, getFocusableElementsWithin, configureModalPanels, setupModalAndMenuTriggers } from './popup/modules/modal.mjs';
 import { resolveFavKey, getScopedFavorites, filterAvailableModelsToAdd } from './popup/modules/models-manager.mjs';
 import { setupMascotPicker } from './popup/modules/mascot-picker.mjs';
-import { attachRateLimitsToPatch, collectCleanFallbacks as collectCleanFallbacksModule, createAutosaveIdleTracker } from './popup/modules/state.mjs';
+import { attachRateLimitsToPatch, collectCleanFallbacks as collectCleanFallbacksModule, createAutosaveIdleTracker, fallbacksChangedForPatch } from './popup/modules/state.mjs';
 import { renderFallbackList } from './popup/modules/fallback-rows.mjs';
 import { renderAutoSitesList } from './popup/modules/rules-manager.mjs';
 import { createAutoSitePanelController } from './popup/modules/auto-sites-controller.mjs';
@@ -41,6 +41,7 @@ import { broadcastWidgetPresentationState } from './popup/modules/widget-broadca
 import { clearErrorLogs, deduplicateLogEntries, fetchErrorLogEntries, isRetryableLogCode, renderEmptyLogState, renderLogEntryItem } from './popup/modules/log-view.mjs';
 import { getAppVersion, sendRuntimeMessage, setConfigToastMessage, resolveModalOpener, handleRovingTabKeydown, exposeWindowHelpers, removeFallbackEntry } from './popup/modules/log-modal-controller.mjs';
 import { hydrateSettingsInputs, wirePopupFormControls } from './popup/modules/settings-controller.mjs';
+import { resolvePrimaryReasoningPatch, syncReasoningSelectsInDom } from './popup/modules/reasoning-view.mjs';
 import { SVG_ICONS } from './popup/modules/icons.mjs';
 
 export { buildExportPayload };
@@ -67,7 +68,7 @@ if (typeof document !== 'undefined') {
     inputImportConfigConnect, inputImportConfig, checkboxExportKeys, inputFabSize, fabSizeValue,
     btnResetFabSize, mascotSelectorGrid, selectFabMascot, selectSrcLang, selectTgtLang,
     checkboxWidgetVisible, checkboxWidgetVisibleAppearance,
-    inputBaseUrl, btnBasePerm, inputApiKey, keyStatusIndicator, selectModel,
+    inputBaseUrl, btnBasePerm, inputApiKey, keyStatusIndicator, selectModel, selectReasoningEffort,
     btnToggleFavorite, btnRefreshModels, btnAddFallback, fallbackListEl, configMessageConnect,
     inputRateTab, inputRateSite, inputRateConcurrency, rateLimitsHint, subtabNav, subtabButtons,
     configSubpanels, checkboxFavoritesOnly, favoritesSectionTitle, favoritesCountBadge, selectAddFavorite,
@@ -239,6 +240,8 @@ if (typeof document !== 'undefined') {
     }
     const fbRes = collectCleanFallbacks();
     if (fbRes.error) return { patch: null, error: fbRes.error };
+    const effectiveModel = selectModel && selectModel.value ? selectModel.value : (savedSettings.model || DEFAULT_MODEL);
+    const reasoningPatch = resolvePrimaryReasoningPatch({ selectReasoningEffort, effectiveModel, savedSettings });
     // Favorites are saved only by their star controls. A full form patch must
     // not echo a stale popup map over changes made in another open popup.
     const patch = {
@@ -252,10 +255,13 @@ if (typeof document !== 'undefined') {
       fabMascot: selectFabMascot ? selectFabMascot.value : (savedSettings.fabMascot || 'default'),
       showFavoritesOnly: checkboxFavoritesOnly ? Boolean(checkboxFavoritesOnly.checked) : false,
       exportIncludeKeys: checkboxExportKeys ? Boolean(checkboxExportKeys.checked) : (typeof savedSettings.exportIncludeKeys === 'boolean' ? savedSettings.exportIncludeKeys : true),
-      model: selectModel && selectModel.value ? selectModel.value : (savedSettings.model || DEFAULT_MODEL),
-      fallbacks: fbRes.fallbacks,
+      model: effectiveModel,
       autoTranslateSites: JSON.parse(JSON.stringify(autoTranslateSites))
     };
+    // Only send reasoning/fallback fields when this popup changed them, so a
+    // stale popup autosaving another field cannot clobber a newer popup's edits.
+    if (reasoningPatch.changed) patch.reasoningEffort = reasoningPatch.effort;
+    if (fallbacksChangedForPatch(fbRes.fallbacks, savedSettings.fallbacks)) patch.fallbacks = fbRes.fallbacks;
     if (rawUrl) patch.baseURL = rawUrl;
     attachRateLimitsToPatch(patch, { inputRateTab, inputRateSite, inputRateConcurrency, savedSettings });
     return { patch, error: null };
@@ -987,7 +993,8 @@ if (typeof document !== 'undefined') {
         }),
         onUrlInput: () => markDirty(),
         onKeyChange: () => markDirty(),
-        onModelChange: () => markDirty()
+        onModelChange: () => markDirty(),
+        onReasoningChange: () => markDirty()
       }
     });
   }
@@ -999,6 +1006,7 @@ if (typeof document !== 'undefined') {
       autoTranslateSites, currentUiLocale, t, primaryFavorites, updateStarButton,
       renderFavoritesSection
     });
+    syncReasoningSelectsInDom({ selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL, fallbacks, doc: document, currentUiLocale, t });
   }
 
   // Model Loading via LIST_MODELS (Cache-First)
@@ -1098,6 +1106,7 @@ if (typeof document !== 'undefined') {
             SOURCE_LANGS, TARGET_LANGS, DEFAULT_MODEL, inputBaseUrl, selectSrcLang, selectTgtLang,
             checkboxWidgetVisible, checkboxWidgetVisibleAppearance, checkboxFavoritesOnly,
             inputRateTab, inputRateSite, inputRateConcurrency, keyStatusIndicator, inputApiKey,
+            selectReasoningEffort,
             hasStoredKey, currentUiLocale: resp.settings.uiLocale || 'vi', t
           });
 
@@ -1407,7 +1416,8 @@ if (typeof document !== 'undefined') {
       renderFallbackRows, renderAllModelDropdowns, evaluateActionReadiness, getSettingsNotLoadedMsg,
       handleAddFavorite, applyUiLocale, applyTheme, applyFontScale, updateFabSizeDisplay,
       openModal, openDraftAutoSite, enableSiteForOrigin, updateStatus, loadConsent, refreshSiteDots,
-      updateAutoConsentWarningBanner, setTranslateBusy, startPolling, stopPolling, formatDetail
+      updateAutoConsentWarningBanner, setTranslateBusy, startPolling, stopPolling, formatDetail,
+      onReasoningEffortChange: () => markDirty()
     }
   });
 

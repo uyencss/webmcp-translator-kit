@@ -685,7 +685,7 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
       case 'PING':
         return {
           ok: true,
-          version: (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function' && chrome.runtime.getManifest()?.version) || '0.1.5'
+          version: (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function' && chrome.runtime.getManifest()?.version) || '0.1.6'
         };
 
       case 'GET_SETTINGS': {
@@ -851,6 +851,7 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
         const configChanged = (
           oldSettings.baseURL !== migrated.baseURL ||
           oldSettings.model !== migrated.model ||
+          (oldSettings.reasoningEffort || '') !== (migrated.reasoningEffort || '') ||
           oldSettings.sourceLanguage !== migrated.sourceLanguage ||
           oldSettings.targetLanguage !== migrated.targetLanguage ||
           oldSettings.translationMode !== migrated.translationMode ||

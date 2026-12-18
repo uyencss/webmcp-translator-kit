@@ -33,6 +33,7 @@ export interface TranslateBatchInput {
   signal: AbortSignal;    // Mandatory cancellation signal (timeout or lifecycle abort)
   baseURL?: string;       // Optional per-call override for fallback attempts
   apiKey?: string;        // Optional per-call override for fallback attempts
+  reasoningEffort?: string; // Optional per-model reasoning_effort; omitted/empty = do not send
 }
 
 export interface TranslationProvider {
@@ -156,7 +157,9 @@ The background service worker applies strict, bounded retry rules:
    - Randomized jitter: $\pm 20\%$ (`provider.retryJitterRatio = 0.2`).
 4. **Remote Retry-After**:
    - If the provider response includes an HTTP `Retry-After` header (in seconds or timestamp), and the requested delay is longer than the scheduled backoff delay, the client MUST respect the `Retry-After` value up to a hard ceiling of 10,000 ms. If `Retry-After` exceeds 10,000 ms, the request fails immediately with `HTTP_429`.
-5. **Strictly Non-Retryable Errors**:
+5. **HTTP 400 Optional-Parameter Fallback**:
+   - If a provider rejects optional request fields with HTTP 400, the adapter retries at most once per field by removing `temperature` first, then `reasoning_effort`, without changing the batch or model. When neither field remains, the HTTP 400 is returned as a normal error.
+6. **Strictly Non-Retryable Errors**:
    - NEVER retry client validation errors (`INVALID_SCHEMA`, `CAP_EXCEEDED`).
    - NEVER retry permission or configuration errors (`MISSING_CONFIG`, `PERMISSION_REQUIRED`, `KEY_ACCESS_UNAVAILABLE`, `SITE_NOT_ALLOWED`, `OPT_IN_REQUIRED`, `MODEL_NOT_ALLOWED`).
    - NEVER retry local client-side rate limits (`RATE_LIMITED`). When a batch triggers local `RATE_LIMITED`, it is NOT immediately retried over HTTP; it is retained in the in-memory bounded queue and rescheduled after `retryAfterMs`.

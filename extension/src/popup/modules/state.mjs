@@ -7,6 +7,7 @@ import {
   clampProviderConcurrency,
   clampFabSize
 } from '../../settings.mjs';
+import { getReasoningSelectValue } from './reasoning-view.mjs';
 
 export function clampRateLimitTunables({ tabBatches, siteBatches, concurrency } = {}) {
   return {
@@ -59,9 +60,23 @@ export function collectCleanFallbacks({
         return { fallbacks: null, error: t(currentUiLocale, 'err_fallback_base_url_invalid', { index: i + 1 }) };
       }
     }
-    out.push({ id: fb.id || `fb${i + 1}`, model: fbModel, baseURL: fbUrl || undefined });
+    const fbReasoningSelect = doc ? doc.getElementById(`select-fallback-reasoning-${i}`) : null;
+    const effort = getReasoningSelectValue(fbReasoningSelect, fb.reasoningEffort || '', fbModel);
+    const entry = { id: fb.id || `fb${i + 1}`, model: fbModel, baseURL: fbUrl || undefined };
+    if (effort) entry.reasoningEffort = effort;
+    out.push(entry);
   }
   return { fallbacks: out, error: null };
+}
+
+export function fallbacksChangedForPatch(current, saved) {
+  const clean = (list) => (Array.isArray(list) ? list : []).map((f) => ({
+    id: (f && f.id) || '',
+    model: (f && f.model) || '',
+    baseURL: (f && f.baseURL) || '',
+    reasoningEffort: (f && f.reasoningEffort) || ''
+  }));
+  return JSON.stringify(clean(current)) !== JSON.stringify(clean(saved));
 }
 
 export function attachRateLimitsToPatch(patch, { inputRateTab, inputRateSite, inputRateConcurrency, savedSettings }) {

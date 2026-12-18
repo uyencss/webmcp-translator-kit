@@ -583,7 +583,9 @@
       settings.model ||
       'ag/gemini-3.1-pro-low';
 
-    // Invariant: never dispatch contradictory { model: primary, fallbackConsumed: true }
+    // Resolve a pinned fallback model when available. Same-model fallbacks
+    // (e.g. same model with a different reasoning effort/provider) keep
+    // fallbackConsumed so SW can select the matching fallback entry.
     let dispatchFallbackConsumed = fallbackConsumed;
     if (dispatchFallbackConsumed && effectiveModel === primaryModel) {
       const pinned =
@@ -596,8 +598,6 @@
         (scrollSession?.active && Array.isArray(scrollSession?.settings?.fallbacks) && scrollSession.settings.fallbacks[0]?.model && scrollSession.settings.fallbacks[0].model !== primaryModel ? scrollSession.settings.fallbacks[0].model : null);
       if (pinned) {
         effectiveModel = pinned;
-      } else {
-        dispatchFallbackConsumed = false;
       }
     }
 

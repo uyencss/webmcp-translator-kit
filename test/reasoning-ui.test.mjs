@@ -1,0 +1,483 @@
+// WebMCP Translator Kit — Reasoning Level Popup UI Tests
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  renderReasoningSelect,
+  getReasoningSelectValue,
+  resolvePrimaryReasoningPatch,
+  syncReasoningSelectsInDom
+} from '../extension/src/popup/modules/reasoning-view.mjs';
+import { createFallbackRow } from '../extension/src/popup/modules/fallback-rows.mjs';
+import { collectCleanFallbacks, fallbacksChangedForPatch } from '../extension/src/popup/modules/state.mjs';
+import { t, MESSAGES, SUPPORTED_UI_LOCALES } from '../extension/src/i18n.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SRC = path.resolve(HERE, '..', 'extension', 'src');
+const readSrc = (rel) => fs.readFileSync(path.join(SRC, rel), 'utf8');
+
+// --- Minimal fake DOM -------------------------------------------------------
+
+class FakeEl {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.value = '';
+    this.textContent = '';
+    this._innerHTML = '';
+    this.listeners = {};
+    this.attrs = {};
+    this.className = '';
+    this.id = '';
+    this.title = '';
+    this.disabled = false;
+    this.dataset = {};
+  }
+
+  set innerHTML(v) {
+    this._innerHTML = v;
+    if (v === '') this.children.length = 0;
+  }
+
+  get innerHTML() {
+    return this._innerHTML;
+  }
+
+  get options() {
+    return this.children.filter((c) => c.tagName === 'OPTION');
+  }
+
+  appendChild(child) {
+    this.children.push(child);
+    return child;
+  }
+
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+  }
+
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+
+  dispatch(type) {
+    (this.listeners[type] || []).forEach((fn) => fn({}));
+  }
+}
+
+function makeFakeDocument() {
+  const byId = new Map();
+  const doc = {
+    createElement: (tag) => new FakeEl(tag),
+    getElementById: (id) => byId.get(id) || null,
+    register: (el) => {
+      if (el.id) byId.set(el.id, el);
+      for (const child of el.children) doc.register(child);
+    }
+  };
+  return doc;
+}
+
+function findById(el, id) {
+  if (!el) return null;
+  if (el.id === id) return el;
+  for (const child of el.children || []) {
+    const found = findById(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function optionValues(selectEl) {
+  return selectEl.options.map((o) => o.value);
+}
+
+const savedDocument = globalThis.document;
+function installFakeDocument(doc) {
+  globalThis.document = doc;
+}
+function restoreDocument() {
+  if (savedDocument === undefined) delete globalThis.document;
+  else globalThis.document = savedDocument;
+}
+
+// --- renderReasoningSelect --------------------------------------------------
+
+test('reasoning-ui: non-locked model renders default option plus model-specific efforts', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const selectEl = doc.createElement('select');
+    const value = renderReasoningSelect(selectEl, 'opencode-go/deepseek-v4.1-flash', 'high', { currentUiLocale: 'en', t });
+    assert.equal(value, 'high');
+    assert.deepEqual(optionValues(selectEl), ['', 'low', 'high', 'max']);
+    assert.equal(selectEl.options[0].textContent, 'Model default');
+    assert.equal(selectEl.options[2].textContent, 'high');
+    assert.equal(selectEl.disabled, false);
+
+    const muse = renderReasoningSelect(selectEl, 'opencode-go/muse-ember-1.1', '', { currentUiLocale: 'en', t });
+    assert.equal(muse, '');
+    assert.deepEqual(optionValues(selectEl), ['', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('reasoning-ui: locked suffix model renders a display-only option with its encoded effort and persists empty', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const selectEl = doc.createElement('select');
+    assert.equal(renderReasoningSelect(selectEl, 'ag/gemini-4-hydrogen-low', '', { currentUiLocale: 'en', t }), '');
+    assert.deepEqual(optionValues(selectEl), ['']);
+    assert.equal(selectEl.options[0].textContent, 'Model default (low)');
+    assert.equal(selectEl.disabled, true);
+
+    // Stored/invalid effort never invents a persisted override for locked models.
+    assert.equal(renderReasoningSelect(selectEl, 'ag/gemini-4-hydrogen-low', 'high', { currentUiLocale: 'en', t }), '');
+    assert.equal(renderReasoningSelect(selectEl, 'ag/gemini-4-hydrogen-low', 'low', { currentUiLocale: 'en', t }), '');
+    assert.deepEqual(optionValues(selectEl), ['']);
+
+    assert.equal(renderReasoningSelect(selectEl, 'ag/gemini-3.1-pro-low', 'medium', { currentUiLocale: 'vi', t }), '');
+    assert.equal(selectEl.options[0].textContent, 'Theo mặc định của model (low)');
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('reasoning-ui: invalid stored effort resets to default for non-locked models', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const selectEl = doc.createElement('select');
+    assert.equal(renderReasoningSelect(selectEl, 'opencode-go/deepseek-v4.1-flash', 'minimal', { currentUiLocale: 'en', t }), '');
+    assert.equal(renderReasoningSelect(selectEl, 'do/glm-5.3-flash', 'max', { currentUiLocale: 'en', t }), '');
+    assert.equal(renderReasoningSelect(selectEl, 'do/glm-5.3-flash', 'HIGH', { currentUiLocale: 'en', t }), 'high');
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('reasoning-ui: switching models updates options and preserves a still-valid effort', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const selectEl = doc.createElement('select');
+    renderReasoningSelect(selectEl, 'opencode-go/deepseek-v4.1-flash', 'high', { currentUiLocale: 'en', t });
+    assert.deepEqual(optionValues(selectEl), ['', 'low', 'high', 'max']);
+
+    const next = renderReasoningSelect(selectEl, '9router/cx/gpt-5.6-luna', selectEl.value, { currentUiLocale: 'en', t });
+    assert.equal(next, 'high');
+    assert.deepEqual(optionValues(selectEl), ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+    const locked = renderReasoningSelect(selectEl, 'gemini-4-hydrogen-medium', selectEl.value, { currentUiLocale: 'en', t });
+    assert.equal(locked, '');
+    assert.deepEqual(optionValues(selectEl), ['']);
+    assert.equal(selectEl.options[0].textContent, 'Model default (medium)');
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('reasoning-ui: renderReasoningSelect tolerates a missing select element', () => {
+  assert.equal(renderReasoningSelect(null, 'do/glm-5.3-flash', 'high', { currentUiLocale: 'en', t }), '');
+  assert.equal(renderReasoningSelect(undefined, 'do/glm-5.3-flash', 'high'), '');
+});
+
+test('reasoning-ui: getReasoningSelectValue prefers select value and normalizes fallback', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const selectEl = doc.createElement('select');
+    renderReasoningSelect(selectEl, 'opencode-go/deepseek-v4.1-flash', 'max', { currentUiLocale: 'en', t });
+    assert.equal(getReasoningSelectValue(selectEl, '', 'opencode-go/deepseek-v4.1-flash'), 'max');
+
+    const emptySelect = doc.createElement('select');
+    assert.equal(getReasoningSelectValue(emptySelect, 'high', 'opencode-go/deepseek-v4.1-flash'), 'high');
+    assert.equal(getReasoningSelectValue(emptySelect, 'minimal', 'opencode-go/deepseek-v4.1-flash'), '');
+    assert.equal(getReasoningSelectValue(null, 'low', 'gemini-4-hydrogen-low'), '');
+    assert.equal(getReasoningSelectValue(null, 'high', 'gemini-4-hydrogen-low'), '');
+  } finally {
+    restoreDocument();
+  }
+});
+
+// --- Fallback rows ----------------------------------------------------------
+
+test('reasoning-ui: fallback row renders reasoning select and re-renders on model change', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const reasoningChanges = [];
+    const modelChanges = [];
+    const fb = { id: 'fb1', model: 'opencode-go/deepseek-v4.1-flash', baseURL: '', reasoningEffort: 'high' };
+    const row = createFallbackRow({
+      fb,
+      idx: 0,
+      currentUiLocale: 'en',
+      SVG_ICONS: { trash: '', eye: '', eyeOff: '' },
+      t,
+      onModelChange: (f, idx, model) => modelChanges.push([idx, model]),
+      onReasoningChange: (f, idx, value) => reasoningChanges.push([idx, value])
+    });
+    doc.register(row);
+
+    const reasoningSelect = findById(row, 'select-fallback-reasoning-0');
+    assert.ok(reasoningSelect, 'fallback row must render #select-fallback-reasoning-0');
+    assert.deepEqual(optionValues(reasoningSelect), ['', 'low', 'high', 'max']);
+    assert.equal(reasoningSelect.value, 'high');
+    assert.equal(fb.reasoningEffort, 'high');
+
+    reasoningSelect.value = 'max';
+    reasoningSelect.dispatch('change');
+    assert.equal(fb.reasoningEffort, 'max');
+    assert.deepEqual(reasoningChanges, [[0, 'max']]);
+
+    const modelSelect = findById(row, 'select-fallback-0');
+    assert.ok(modelSelect, 'fallback row must render #select-fallback-0');
+    modelSelect.value = 'ag/gemini-4-hydrogen-low';
+    modelSelect.dispatch('change');
+    assert.equal(fb.model, 'ag/gemini-4-hydrogen-low');
+    assert.deepEqual(optionValues(reasoningSelect), ['']);
+    assert.equal(reasoningSelect.options[0].textContent, 'Model default (low)');
+    assert.equal(fb.reasoningEffort, '');
+    assert.deepEqual(modelChanges, [[0, 'ag/gemini-4-hydrogen-low']]);
+
+    // Switching back restores the previously chosen effort for that model.
+    modelSelect.value = 'opencode-go/deepseek-v4.1-flash';
+    modelSelect.dispatch('change');
+    assert.equal(fb.model, 'opencode-go/deepseek-v4.1-flash');
+    assert.deepEqual(optionValues(reasoningSelect), ['', 'low', 'high', 'max']);
+    assert.equal(reasoningSelect.value, 'max');
+    assert.equal(fb.reasoningEffort, 'max');
+  } finally {
+    restoreDocument();
+  }
+});
+
+// --- collectCleanFallbacks ---------------------------------------------------
+
+test('reasoning-ui: collectCleanFallbacks includes reasoningEffort only when non-empty and valid', () => {
+  const stubT = (loc, key, params) => (params ? `${key}:${params.index}` : key);
+  const isSecure = () => true;
+
+  const withEffort = collectCleanFallbacks({
+    fallbacks: [{ id: 'fb1', model: 'opencode-go/deepseek-v4.1-flash', baseURL: '', reasoningEffort: 'high' }],
+    doc: null,
+    isSecureOrLoopbackBaseURL: isSecure,
+    currentUiLocale: 'en',
+    t: stubT,
+    DEFAULT_MODEL: 'ag/gemini-3.1-pro-low'
+  });
+  assert.equal(withEffort.error, null);
+  assert.equal(withEffort.fallbacks[0].reasoningEffort, 'high');
+
+  const withoutEffort = collectCleanFallbacks({
+    fallbacks: [{ id: 'fb1', model: 'opencode-go/deepseek-v4.1-flash', baseURL: '' }],
+    doc: null,
+    isSecureOrLoopbackBaseURL: isSecure,
+    currentUiLocale: 'en',
+    t: stubT,
+    DEFAULT_MODEL: 'ag/gemini-3.1-pro-low'
+  });
+  assert.equal(withoutEffort.error, null);
+  assert.ok(!('reasoningEffort' in withoutEffort.fallbacks[0]), 'empty effort must be omitted');
+
+  const invalidEffort = collectCleanFallbacks({
+    fallbacks: [{ id: 'fb1', model: 'opencode-go/deepseek-v4.1-flash', baseURL: '', reasoningEffort: 'minimal' }],
+    doc: null,
+    isSecureOrLoopbackBaseURL: isSecure,
+    currentUiLocale: 'en',
+    t: stubT,
+    DEFAULT_MODEL: 'ag/gemini-3.1-pro-low'
+  });
+  assert.ok(!('reasoningEffort' in invalidEffort.fallbacks[0]), 'unsupported effort must be omitted');
+});
+
+test('reasoning-ui: collectCleanFallbacks reads the row reasoning select when present', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const reasoningSelect = doc.createElement('select');
+    reasoningSelect.id = 'select-fallback-reasoning-0';
+    renderReasoningSelect(reasoningSelect, 'opencode-go/muse-ember-1.1', 'xhigh', { currentUiLocale: 'en', t });
+    doc.register(reasoningSelect);
+
+    const res = collectCleanFallbacks({
+      fallbacks: [{ id: 'fb1', model: 'opencode-go/muse-ember-1.1', baseURL: '', reasoningEffort: '' }],
+      doc,
+      isSecureOrLoopbackBaseURL: () => true,
+      currentUiLocale: 'en',
+      t: (_loc, key) => key,
+      DEFAULT_MODEL: 'ag/gemini-3.1-pro-low'
+    });
+    assert.equal(res.error, null);
+    assert.equal(res.fallbacks[0].reasoningEffort, 'xhigh');
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('reasoning-ui: collectCleanFallbacks keeps baseURL validation unchanged', () => {
+  const res = collectCleanFallbacks({
+    fallbacks: [{ id: 'fb1', model: 'do/glm-5.3-flash', baseURL: 'ftp://bad.example', reasoningEffort: 'high' }],
+    doc: null,
+    isSecureOrLoopbackBaseURL: () => true,
+    currentUiLocale: 'en',
+    t: (_loc, key, params) => (params ? `${key}:${params.index}` : key),
+    DEFAULT_MODEL: 'ag/gemini-3.1-pro-low'
+  });
+  assert.equal(res.fallbacks, null);
+  assert.ok(res.error && res.error.includes('err_fallback_base_url_invalid'));
+});
+
+test('reasoning-ui: syncReasoningSelectsInDom restores saved effort after browsing models and locks suffix models', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const selectReasoningEffort = doc.createElement('select');
+    const selectModel = { value: 'opencode-go/muse-ember-1.1' };
+    const savedSettings = { model: 'opencode-go/muse-ember-1.1', reasoningEffort: 'xhigh' };
+    const sync = () => syncReasoningSelectsInDom({
+      selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL: 'ag/gemini-3.1-pro-low', doc, currentUiLocale: 'en', t
+    });
+
+    assert.equal(sync(), undefined);
+    assert.equal(selectReasoningEffort.value, 'xhigh');
+    selectReasoningEffort.value = 'high';
+
+    // Switch to a generic model where high is still valid: preserves explicit value.
+    selectModel.value = 'do/glm-5.3-flash';
+    sync();
+    assert.equal(selectReasoningEffort.value, 'high');
+
+    // Switch to a model that doesn't support the value: resets to default.
+    selectModel.value = 'opencode-go/deepseek-v4.1-flash';
+    selectReasoningEffort.value = 'max';
+    sync();
+    selectModel.value = 'do/glm-5.3-flash';
+    sync();
+    assert.equal(selectReasoningEffort.value, '');
+
+    // Switching back to the saved model restores its persisted effort.
+    selectModel.value = 'opencode-go/muse-ember-1.1';
+    sync();
+    assert.equal(selectReasoningEffort.value, 'xhigh');
+
+    // Locked model displays the encoded effort but keeps value '' (display-only).
+    selectModel.value = 'gemini-4-hydrogen-low';
+    sync();
+    assert.equal(selectReasoningEffort.value, '');
+    assert.equal(selectReasoningEffort.disabled, true);
+    assert.equal(selectReasoningEffort.options[0].textContent, 'Model default (low)');
+
+    // Patch resolver reports only real changes vs persisted baseline.
+    selectModel.value = 'opencode-go/deepseek-v4.1-flash';
+    selectReasoningEffort.value = '';
+    const unchanged = resolvePrimaryReasoningPatch({ selectReasoningEffort, effectiveModel: 'opencode-go/muse-ember-1.1', savedSettings });
+    assert.deepEqual(unchanged, { effort: '', changed: true });
+    savedSettings.reasoningEffort = '';
+    const clean = resolvePrimaryReasoningPatch({ selectReasoningEffort, effectiveModel: 'opencode-go/deepseek-v4.1-flash', savedSettings });
+    assert.deepEqual(clean, { effort: '', changed: false });
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('reasoning-ui: fallbacksChangedForPatch ignores equivalent fallback shapes', () => {
+  assert.equal(
+    fallbacksChangedForPatch(
+      [{ id: 'fb1', model: 'opencode-go/deepseek-v4.1-flash', baseURL: undefined, reasoningEffort: 'high' }],
+      [{ id: 'fb1', model: 'opencode-go/deepseek-v4.1-flash', reasoningEffort: 'high' }]
+    ),
+    false
+  );
+  assert.equal(
+    fallbacksChangedForPatch(
+      [{ id: 'fb1', model: 'opencode-go/muse-ember-1.1', baseURL: '', reasoningEffort: 'xhigh' }],
+      [{ id: 'fb1', model: 'opencode-go/deepseek-v4.1-flash', baseURL: '', reasoningEffort: 'high' }]
+    ),
+    true
+  );
+  assert.equal(fallbacksChangedForPatch([], undefined), false);
+});
+
+// --- Source wiring ------------------------------------------------------------
+
+test('reasoning-ui: popup.html exposes the primary reasoning select with i18n attributes', () => {
+  const html = readSrc('popup.html');
+  assert.ok(html.includes('id="select-reasoning-effort"'));
+  assert.ok(html.includes('for="select-reasoning-effort"'));
+  assert.ok(html.includes('id="label-reasoning-effort"'));
+  assert.ok(html.includes('data-i18n="conn_reasoning_label"'));
+  assert.ok(html.includes('data-i18n="conn_reasoning_default"'));
+  assert.ok(html.includes('data-i18n-aria-label="conn_reasoning_select_aria"'));
+  assert.ok(html.includes('data-i18n-title="conn_reasoning_select_title"'));
+  // Reasoning group sits inside the primary connect card, after the model select.
+  const cardIdx = html.indexOf('primary-connect-card');
+  const modelIdx = html.indexOf('id="select-model"');
+  const reasoningIdx = html.indexOf('id="select-reasoning-effort"');
+  assert.ok(cardIdx > 0 && modelIdx > cardIdx && reasoningIdx > modelIdx);
+});
+
+test('reasoning-ui: elements, fallback-rows, state and settings-controller are wired', () => {
+  const elementsSrc = readSrc('popup/modules/elements.mjs');
+  assert.ok(elementsSrc.includes("selectReasoningEffort: byId('select-reasoning-effort')"));
+
+  const fallbackSrc = readSrc('popup/modules/fallback-rows.mjs');
+  assert.ok(fallbackSrc.includes('select-fallback-reasoning-${idx}'));
+  assert.ok(fallbackSrc.includes('renderReasoningSelect'));
+  assert.ok(fallbackSrc.includes('onReasoningChange'));
+  assert.ok(fallbackSrc.includes('conn_fallback_reasoning_aria'));
+
+  const stateSrc = readSrc('popup/modules/state.mjs');
+  assert.ok(stateSrc.includes('select-fallback-reasoning-${i}'));
+  assert.ok(stateSrc.includes('if (effort) entry.reasoningEffort = effort'));
+
+  const settingsSrc = readSrc('popup/modules/settings-controller.mjs');
+  assert.ok(settingsSrc.includes('onReasoningEffortChange'));
+  assert.ok(settingsSrc.includes('selectReasoningEffort'));
+});
+
+test('reasoning-ui: popup.js syncs reasoning selects and persists reasoningEffort in the patch', () => {
+  const popupSrc = readSrc('popup.js');
+  assert.ok(popupSrc.includes('selectReasoningEffort'));
+  assert.ok(popupSrc.includes('syncReasoningSelectsInDom'));
+  assert.ok(popupSrc.includes('resolvePrimaryReasoningPatch'));
+  assert.ok(popupSrc.includes('patch.reasoningEffort = reasoningPatch.effort'));
+  assert.ok(popupSrc.includes('fallbacksChangedForPatch'));
+  assert.ok(popupSrc.includes('onReasoningChange'));
+  assert.ok(popupSrc.includes('onReasoningEffortChange'));
+  // Sync runs as part of renderAllModelDropdowns so model/locale changes refresh options.
+  const renderAllIdx = popupSrc.indexOf('function renderAllModelDropdowns()');
+  const syncIdx = popupSrc.indexOf('syncReasoningSelectsInDom', renderAllIdx);
+  assert.ok(renderAllIdx > 0 && syncIdx > renderAllIdx);
+});
+
+// --- Locales ------------------------------------------------------------------
+
+test('reasoning-ui: all 7 locales carry the new reasoning keys with placeholder parity', () => {
+  const keys = [
+    'conn_reasoning_label',
+    'conn_reasoning_select_aria',
+    'conn_reasoning_select_title',
+    'conn_reasoning_default',
+    'conn_fallback_reasoning_aria'
+  ];
+  assert.equal(SUPPORTED_UI_LOCALES.length, 7);
+  for (const locale of SUPPORTED_UI_LOCALES) {
+    for (const key of keys) {
+      assert.equal(typeof MESSAGES[locale][key], 'string', `${locale}.${key} must exist`);
+      assert.ok(MESSAGES[locale][key].length > 0, `${locale}.${key} must not be empty`);
+    }
+    assert.ok(MESSAGES[locale].conn_fallback_reasoning_aria.includes('{index}'), `${locale} fallback aria must keep {index}`);
+  }
+  assert.equal(MESSAGES.vi.conn_reasoning_label, 'Mức độ suy luận');
+  assert.equal(MESSAGES.en.conn_reasoning_label, 'Reasoning level');
+  assert.equal(MESSAGES.vi.conn_reasoning_default, 'Theo mặc định của model');
+  assert.equal(MESSAGES.en.conn_reasoning_default, 'Model default');
+  assert.equal(t('en', 'conn_fallback_reasoning_aria', { index: 2 }), 'Reasoning level for fallback model 2');
+});

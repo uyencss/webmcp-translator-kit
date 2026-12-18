@@ -127,6 +127,7 @@ export function createBatchEngine({
     let currentHits = [...hits];
     let finalProviderRes = null;
     let actualModel = null;
+    let actualReasoningEffort = '';
     let actualBaseURL = chain[0]?.baseURL || storedSettings.baseURL || '';
     let fallbackIndex = 0;
     const incomingFallbackConsumed = Boolean(payload?.fallbackConsumed);
@@ -165,6 +166,7 @@ export function createBatchEngine({
             currentHits,
             currentBaseURL,
             currentModel,
+            currentReasoningEffort: currentConfig.reasoningEffort,
             payload,
             storedSettings,
             translationCache,
@@ -192,6 +194,7 @@ export function createBatchEngine({
           // If all misses hit cache for this fallback model, complete without provider call
           if (currentMisses.length === 0) {
             actualModel = currentModel;
+            actualReasoningEffort = currentConfig.reasoningEffort || '';
             actualBaseURL = currentBaseURL;
             fallbackIndex = attemptIndex;
             finalProviderRes = { ok: true, results: [] };
@@ -206,6 +209,7 @@ export function createBatchEngine({
             baseURL: currentBaseURL,
             apiKey: currentApiKey,
             model: currentModel,
+            reasoningEffort: currentConfig.reasoningEffort,
             items: currentMisses.map((m) => m.item),
             signal,
             onProgress: forwardProgress
@@ -216,6 +220,7 @@ export function createBatchEngine({
 
         if (attemptRes && !attemptRes.error && Array.isArray(attemptRes.results)) {
           actualModel = currentModel;
+          actualReasoningEffort = currentConfig.reasoningEffort || '';
           actualBaseURL = currentBaseURL;
           fallbackIndex = attemptIndex;
           finalProviderRes = attemptRes;
@@ -353,6 +358,7 @@ export function createBatchEngine({
       newlyTranslatedItems,
       actualBaseURL,
       actualModel,
+      actualReasoningEffort,
       payload,
       storedSettings,
       PROMPT_VERSION,

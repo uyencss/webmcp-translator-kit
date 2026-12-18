@@ -13,9 +13,9 @@ import {
 } from '../extension/src/settings.mjs';
 import { SUPPORTED_UI_LOCALES } from '../extension/src/i18n.mjs';
 
-test('settings: SETTINGS_VERSION is defined as 9', () => {
+test('settings: SETTINGS_VERSION is defined as 10', () => {
   assert.equal(typeof SETTINGS_VERSION, 'number');
-  assert.equal(SETTINGS_VERSION, 9);
+  assert.equal(SETTINGS_VERSION, 10);
 });
 
 test('settings: migrateSettings converts v0 (unversioned) to canonical version with defaults', () => {
@@ -51,7 +51,7 @@ test('settings: migrateSettings converts v0 (unversioned) to canonical version w
   assert.deepEqual(migrated.rateLimits, DEFAULT_SETTINGS.rateLimits);
 });
 
-test('settings: migrateSettings converts v1 to canonical v9 with default new fields', () => {
+test('settings: migrateSettings converts v1 to canonical v10 with default new fields', () => {
   const v1Raw = {
     version: 1,
     baseURL: 'http://localhost:8080/v1',
@@ -63,7 +63,7 @@ test('settings: migrateSettings converts v1 to canonical v9 with default new fie
 
   const migrated = migrateSettings(v1Raw);
 
-  assert.equal(migrated.version, 9);
+  assert.equal(migrated.version, 10);
   assert.equal(migrated.baseURL, v1Raw.baseURL);
   assert.equal(migrated.model, v1Raw.model);
   assert.equal(migrated.translationMode, 'scroll-follow');
@@ -89,7 +89,7 @@ test('settings: migrateSettings converts v2 fallbackModels to v7 fallbacks with 
 
   const migrated = migrateSettings(raw);
 
-  assert.equal(migrated.version, 9);
+  assert.equal(migrated.version, 10);
   assert.deepEqual(migrated.fallbacks, [
     { id: 'fb1', model: 'fb-1' },
     { id: 'fb2', model: 'fb-2' }
@@ -613,7 +613,7 @@ test('settings: migrateSettings converts v5 to canonical v6 with uiLocale and th
 
   const migrated = migrateSettings(v5Settings);
 
-  assert.equal(migrated.version, 9);
+  assert.equal(migrated.version, 10);
   assert.equal(migrated.uiLocale, 'vi');
   assert.equal(migrated.theme, 'dark');
   assert.equal(migrated.uiFontScale, 'md');
@@ -692,7 +692,7 @@ test('settings: migrateSettings converts v6 to canonical v7 with uiFontScale def
 
   const migrated = migrateSettings(v6Settings);
 
-  assert.equal(migrated.version, 9);
+  assert.equal(migrated.version, 10);
   assert.equal(migrated.uiFontScale, 'md');
 
   // Custom valid values are preserved
@@ -733,7 +733,7 @@ test('settings: migrateSettings converts v7 to canonical v8 with showFavoritesOn
 
   const migrated = migrateSettings(v7Settings);
 
-  assert.equal(migrated.version, 9);
+  assert.equal(migrated.version, 10);
   assert.equal(migrated.showFavoritesOnly, false);
 
   // Custom valid boolean is preserved
@@ -745,7 +745,7 @@ test('settings: migrateSettings converts v7 to canonical v8 with showFavoritesOn
   assert.equal(migrateSettings({ ...v7Settings, showFavoritesOnly: 1 }).showFavoritesOnly, false);
 });
 
-test('settings: migrateSettings converts v8 to canonical v9 with fabSize defaults', () => {
+test('settings: migrateSettings converts v8 to canonical v10 with fabSize defaults', () => {
   const v8Settings = {
     version: 8,
     baseURL: 'http://localhost:8080/v1',
@@ -767,7 +767,7 @@ test('settings: migrateSettings converts v8 to canonical v9 with fabSize default
 
   const migrated = migrateSettings(v8Settings);
 
-  assert.equal(migrated.version, 9);
+  assert.equal(migrated.version, 10);
   assert.equal(migrated.fabSize, 1.0);
 
   // Valid values preserved within bounds
@@ -859,7 +859,7 @@ test('settings: buildExportConfig sanitizes credentials and includes all metadat
     exportedAt: '2026-10-03T12:00:00.000Z'
   });
 
-  assert.equal(exported.version, 9);
+  assert.equal(exported.version, 10);
   assert.equal(exported.exportedAt, '2026-10-03T12:00:00.000Z');
   assert.equal(exported.baseURL, 'https://api.openai.com/v1');
   assert.equal(exported.model, 'gpt-4o');
@@ -1021,4 +1021,159 @@ test('settings: migrateSettings and validateSettings accept all 7 supported UI l
       `validateSettings errors must mention uiLocale for "${bad}"`
     );
   }
+});
+
+test('settings v10: migrateSettings normalizes reasoningEffort against the primary model', () => {
+  // Valid effort for a generic model is preserved
+  assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: 'high' }).reasoningEffort, 'high');
+  assert.equal(migrateSettings({ model: 'gemini-2.5-pro', reasoningEffort: 'xhigh' }).reasoningEffort, 'xhigh');
+  // Case/whitespace are normalized
+  assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: ' HIGH ' }).reasoningEffort, 'high');
+  // Absent/empty means model default
+  assert.equal(migrateSettings({ model: 'gpt-4o' }).reasoningEffort, '');
+  assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: '' }).reasoningEffort, '');
+  assert.equal(migrateSettings({}).reasoningEffort, '');
+  assert.equal(DEFAULT_SETTINGS.reasoningEffort, '');
+
+  // Invalid values fall back to ''
+  assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: 'ultra' }).reasoningEffort, '');
+  assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: 42 }).reasoningEffort, '');
+  assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: null }).reasoningEffort, '');
+
+  // Model-mismatch: effort not supported by the model is dropped
+  assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: 'xhigh' }).reasoningEffort, '');
+  assert.equal(migrateSettings({ model: 'ag/gemini-3.1-pro-low', reasoningEffort: 'high' }).reasoningEffort, '');
+  // Suffix-locked models encode effort in the model id; never persist an override
+  assert.equal(migrateSettings({ model: 'ag/gemini-3.1-pro-low', reasoningEffort: 'low' }).reasoningEffort, '');
+  assert.equal(migrateSettings({ model: 'ag/gemini-3.1-pro-low', reasoningEffort: 'high' }).reasoningEffort, '');
+  // Fallback suffix-locked model drops reasoningEffort too
+  const lockedFb = migrateSettings({
+    model: 'gpt-4o',
+    fallbacks: [{ id: 'fb1', model: 'ag/gemini-4-hydrogen-low', reasoningEffort: 'low' }]
+  });
+  assert.deepEqual(lockedFb.fallbacks, [{ id: 'fb1', model: 'ag/gemini-4-hydrogen-low' }]);
+});
+
+test('settings v10: migrateSettings keeps fallback reasoningEffort only when valid for the fallback model', () => {
+  const migrated = migrateSettings({
+    model: 'gpt-4o',
+    fallbacks: [
+      { id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: 'low' }
+    ]
+  });
+  assert.deepEqual(migrated.fallbacks, [
+    { id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: 'low' }
+  ]);
+
+  // Unsupported for the fallback model -> key omitted entirely
+  const mismatched = migrateSettings({
+    model: 'gpt-4o',
+    fallbacks: [{ id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: 'xhigh' }]
+  });
+  assert.deepEqual(mismatched.fallbacks, [{ id: 'fb1', model: 'gpt-4o-mini' }]);
+  assert.equal('reasoningEffort' in mismatched.fallbacks[0], false);
+
+  // Invalid string -> omitted
+  const invalid = migrateSettings({
+    model: 'gpt-4o',
+    fallbacks: [{ id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: 'bogus' }]
+  });
+  assert.deepEqual(invalid.fallbacks, [{ id: 'fb1', model: 'gpt-4o-mini' }]);
+
+  // Migration stays idempotent with reasoning efforts present
+  const once = migrateSettings({
+    model: 'gpt-4o',
+    reasoningEffort: 'medium',
+    fallbacks: [{ id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: 'low' }]
+  });
+  assert.deepEqual(migrateSettings(once), once);
+});
+
+test('settings v10: validateSettings accepts valid reasoningEffort values and rejects invalid ones', () => {
+  const baseValid = {
+    version: 10,
+    baseURL: 'http://localhost:8080/v1',
+    model: 'gpt-4o',
+    sourceLanguage: 'auto',
+    targetLanguage: 'vi'
+  };
+
+  assert.equal(validateSettings({ ...baseValid, reasoningEffort: '' }).valid, true);
+  assert.equal(validateSettings({ ...baseValid, reasoningEffort: 'high' }).valid, true);
+  // Validation checks the global enum; per-model support is migration's job
+  assert.equal(validateSettings({ ...baseValid, reasoningEffort: 'xhigh' }).valid, true);
+  assert.equal(validateSettings(baseValid).valid, true, 'absent reasoningEffort is allowed');
+
+  for (const bad of ['bogus', 42, null, true]) {
+    const res = validateSettings({ ...baseValid, reasoningEffort: bad });
+    assert.equal(res.valid, false, `validateSettings must reject reasoningEffort=${String(bad)}`);
+    assert.ok(res.errors.some((e) => e.includes('reasoningEffort')));
+  }
+
+  // Fallback reasoningEffort follows the same rule
+  const fbValid = {
+    ...baseValid,
+    fallbacks: [{ id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: 'low' }]
+  };
+  assert.equal(validateSettings(fbValid).valid, true);
+  const fbEmpty = {
+    ...baseValid,
+    fallbacks: [{ id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: '' }]
+  };
+  assert.equal(validateSettings(fbEmpty).valid, true);
+
+  for (const bad of ['bogus', 7]) {
+    const res = validateSettings({
+      ...baseValid,
+      fallbacks: [{ id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: bad }]
+    });
+    assert.equal(res.valid, false, `validateSettings must reject fallback reasoningEffort=${String(bad)}`);
+    assert.ok(res.errors.some((e) => e.includes('reasoningEffort')));
+  }
+});
+
+test('settings v10: export/import round-trip preserves reasoningEffort and fallback reasoningEffort', () => {
+  const settings = {
+    ...DEFAULT_SETTINGS,
+    model: 'gpt-4o',
+    reasoningEffort: 'high',
+    fallbacks: [{ id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: 'low' }]
+  };
+
+  const exported = buildExportConfig({
+    settings,
+    fallbackKeyPresence: { fb1: false },
+    hasStoredKey: false,
+    exportedAt: '2026-10-03T12:00:00.000Z'
+  });
+
+  assert.equal(exported.version, 10);
+  assert.equal(exported.reasoningEffort, 'high');
+  assert.deepEqual(exported.fallbacks, [
+    { id: 'fb1', model: 'gpt-4o-mini', hasKey: false, reasoningEffort: 'low' }
+  ]);
+
+  const imported = parseImportConfig(JSON.stringify(exported));
+  assert.equal(imported.settings.reasoningEffort, 'high');
+  assert.deepEqual(imported.settings.fallbacks, [
+    { id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: 'low' }
+  ]);
+  assert.equal('dataConsent' in imported.settings, false, 'import must leave device-local consent untouched');
+
+  // Empty effort exports as '' at top level and is omitted from fallbacks
+  const exportedEmpty = buildExportConfig({
+    settings: {
+      ...DEFAULT_SETTINGS,
+      model: 'gpt-4o',
+      reasoningEffort: '',
+      fallbacks: [{ id: 'fb1', model: 'gpt-4o-mini' }]
+    },
+    exportedAt: '2026-10-03T12:00:00.000Z'
+  });
+  assert.equal(exportedEmpty.reasoningEffort, '');
+  assert.equal('reasoningEffort' in exportedEmpty.fallbacks[0], false);
+
+  const importedEmpty = parseImportConfig(JSON.stringify(exportedEmpty));
+  assert.equal(importedEmpty.settings.reasoningEffort, '');
+  assert.deepEqual(importedEmpty.settings.fallbacks, [{ id: 'fb1', model: 'gpt-4o-mini' }]);
 });

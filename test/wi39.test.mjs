@@ -638,3 +638,42 @@ test('WI-39 invariant: never dispatch contradictory { model: primary, fallbackCo
     env.restore();
   }
 });
+
+test('reasoning: same-model fallback keeps fallbackConsumed so SW can select the matching effort entry', async () => {
+  const env = setupDomEnvironment();
+  try {
+    const dom = env.dom;
+    const primaryModel = 'opencode-go/deepseek-v4.1-flash';
+    const recordedDispatches = [];
+    env.setBatchResponseHandler((msg, cb) => {
+      recordedDispatches.push({
+        model: msg.payload?.model,
+        fallbackConsumed: Boolean(msg.payload?.fallbackConsumed)
+      });
+      cb({
+        ok: true,
+        results: (msg.payload?.items || []).map(it => ({ id: it.id, revision: it.revision, text: it.text }))
+      });
+    });
+
+    const items = dom.collect(env.block1, false).slice(0, 4);
+    const runConfig = {
+      revision: null,
+      fallbackConsumed: true,
+      model: null,
+      primaryModel
+    };
+    const settings = {
+      model: primaryModel,
+      fallbackConsumed: true
+    };
+
+    await dom.translateChunkWithRecovery(items, settings, 0, dom.getEpoch(), runConfig);
+
+    assert.equal(recordedDispatches.length, 1);
+    assert.equal(recordedDispatches[0].model, primaryModel);
+    assert.equal(recordedDispatches[0].fallbackConsumed, true, 'same-model fallback must stay pinned via fallbackConsumed');
+  } finally {
+    env.restore();
+  }
+});

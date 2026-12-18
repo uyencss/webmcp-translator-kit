@@ -3,10 +3,11 @@
 
 import { normalizeOrigin, isLoopbackHost, isTailscaleHost, isSecureOrLoopbackBaseURL } from './consent.mjs';
 import { SUPPORTED_UI_LOCALES } from './i18n.mjs';
+import { REASONING_EFFORT_VALUES, normalizeReasoningEffortForModel } from './reasoning.mjs';
 
 export { isLoopbackHost, isTailscaleHost, isSecureOrLoopbackBaseURL };
 
-export const SETTINGS_VERSION = 9;
+export const SETTINGS_VERSION = 10;
 export const CURRENT_DATA_CONSENT_VERSION = 2;
 
 function isCanonicalIsoTimestamp(value) {
@@ -154,6 +155,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   version: SETTINGS_VERSION,
   baseURL: 'http://localhost:8080/v1',
   model: DEFAULT_MODEL,
+  reasoningEffort: '',
   fallbacks: Object.freeze([]),
   favoriteModels: Object.freeze([]),
   favoriteModelsByBaseURL: Object.freeze({}),
@@ -268,6 +270,10 @@ export function migrateSettings(raw) {
   if (typeof res.model !== 'string' || !res.model.trim()) {
     res.model = DEFAULT_SETTINGS.model;
   }
+
+  // v10: reasoningEffort (per-model; '' = model/provider default, do not send the field)
+  res.reasoningEffort = normalizeReasoningEffortForModel(res.reasoningEffort, res.model);
+
   if (typeof res.sourceLanguage !== 'string' || !res.sourceLanguage.trim()) {
     res.sourceLanguage = DEFAULT_SETTINGS.sourceLanguage;
   }
@@ -361,6 +367,12 @@ export function migrateSettings(raw) {
         const fbObj = { id, model };
         if (typeof item.baseURL === 'string' && item.baseURL.trim()) {
           fbObj.baseURL = item.baseURL.trim();
+        }
+        // v10: per-fallback reasoning effort; omitted when empty so legacy
+        // {id, model} shapes migrate identically.
+        const fbEffort = normalizeReasoningEffortForModel(item.reasoningEffort, model);
+        if (fbEffort) {
+          fbObj.reasoningEffort = fbEffort;
         }
         cleaned.push(fbObj);
       }
@@ -538,6 +550,13 @@ export function validateSettings(settings) {
     errors.push('model must be a non-empty string');
   }
 
+  // Check reasoningEffort (v10: '' = model default, else a valid enum string)
+  if (settings.reasoningEffort !== undefined) {
+    if (typeof settings.reasoningEffort !== 'string' || (settings.reasoningEffort !== '' && !REASONING_EFFORT_VALUES.includes(settings.reasoningEffort))) {
+      errors.push(`reasoningEffort must be '' or one of: ${REASONING_EFFORT_VALUES.join(', ')}`);
+    }
+  }
+
   // Check sourceLanguage & targetLanguage
   if (typeof settings.sourceLanguage !== 'string' || !settings.sourceLanguage.trim()) {
     errors.push('sourceLanguage must be a non-empty string');
@@ -641,6 +660,11 @@ export function validateSettings(settings) {
             errors.push(`fallbacks[${i}].baseURL must be a valid HTTP(S) URL`);
           } else if (!isSecureOrLoopbackBaseURL(fb.baseURL)) {
             errors.push(`fallbacks[${i}].baseURL must use HTTPS or loopback HTTP (localhost, 127.0.0.1, [::1])`);
+          }
+        }
+        if (fb.reasoningEffort !== undefined) {
+          if (typeof fb.reasoningEffort !== 'string' || (fb.reasoningEffort !== '' && !REASONING_EFFORT_VALUES.includes(fb.reasoningEffort))) {
+            errors.push(`fallbacks[${i}].reasoningEffort must be '' or one of: ${REASONING_EFFORT_VALUES.join(', ')}`);
           }
         }
         if ('api_key' in fb || 'apiKey' in fb || 'key' in fb) {
@@ -894,6 +918,9 @@ export function buildExportConfig({ settings, fallbackKeyPresence = {}, hasStore
     if (typeof fb.baseURL === 'string' && fb.baseURL.trim()) {
       item.baseURL = fb.baseURL.trim();
     }
+    if (fb.reasoningEffort) {
+      item.reasoningEffort = fb.reasoningEffort;
+    }
     return item;
   });
 
@@ -902,6 +929,7 @@ export function buildExportConfig({ settings, fallbackKeyPresence = {}, hasStore
     exportedAt: ts,
     baseURL: s.baseURL,
     model: s.model,
+    reasoningEffort: s.reasoningEffort || '',
     hasKey: Boolean(hasStoredKey),
     fallbacks: sanitizedFallbacks,
     autoTranslateSites: s.autoTranslateSites || [],
@@ -924,7 +952,7 @@ export function buildExportConfig({ settings, fallbackKeyPresence = {}, hasStore
 }
 
 const IMPORTABLE_SETTING_KEYS = Object.freeze([
-  'version', 'baseURL', 'model', 'fallbacks', 'autoTranslateSites',
+  'version', 'baseURL', 'model', 'reasoningEffort', 'fallbacks', 'autoTranslateSites',
   'translationMode', 'sourceLanguage', 'targetLanguage', 'uiLocale', 'theme',
   'uiFontScale', 'fabSize', 'fabMascot', 'widgetVisible', 'showFavoritesOnly', 'rateLimits', 'providerConcurrency',
   'favoriteModelsByBaseURL', 'favoriteModels', 'cacheEnabled'
@@ -972,10 +1000,15 @@ export function parseImportConfig(input) {
       if (fallback.hasKey !== undefined && typeof fallback.hasKey !== 'boolean') {
         throw new Error(`Configuration fallbacks[${index}].hasKey value is invalid`);
       }
-      const allowedFallbackKeys = new Set(['id', 'model', 'baseURL', 'hasKey']);
+      const allowedFallbackKeys = new Set(['id', 'model', 'baseURL', 'hasKey', 'reasoningEffort']);
       const unsupportedFallbackKey = Object.keys(fallback).find((key) => !allowedFallbackKeys.has(key));
       if (unsupportedFallbackKey) throw new Error(`Unsupported fallback field: ${unsupportedFallbackKey}`);
-      return { id: fallback.id, model: fallback.model, ...(fallback.baseURL !== undefined ? { baseURL: fallback.baseURL } : {}) };
+      return {
+        id: fallback.id,
+        model: fallback.model,
+        ...(fallback.baseURL !== undefined ? { baseURL: fallback.baseURL } : {}),
+        ...(fallback.reasoningEffort !== undefined ? { reasoningEffort: fallback.reasoningEffort } : {})
+      };
     });
   }
 

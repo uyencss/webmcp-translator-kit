@@ -21,7 +21,10 @@ const banner = `// WebMCP Translator Kit — Classic Content-Script Global i18n 
   const SUPPORTED_UI_LOCALES = Object.freeze(${JSON.stringify(SUPPORTED_UI_LOCALES)});
   const DEFAULT_UI_LOCALE = ${JSON.stringify(DEFAULT_UI_LOCALE)};
 
-  const MESSAGES = Object.freeze(${JSON.stringify(MESSAGES, null, 2)});
+  // Compact one line per locale keeps this classic content-script bundle small.
+  const MESSAGES = Object.freeze({
+${Object.entries(MESSAGES).map(([loc, obj]) => `  ${JSON.stringify(loc)}: Object.freeze(${JSON.stringify(obj)}),`).join('\n')}
+  });
 
   function t(locale, key, params) {
     const loc = (locale && SUPPORTED_UI_LOCALES.includes(locale)) ? locale : DEFAULT_UI_LOCALE;

@@ -150,7 +150,7 @@ test('WI-41b: buildExportPayload export có-key chứa apiKey và fallbackApiKey
   assert.equal(payload.filename, 'translator-config.with-keys.json');
   assert.equal(payload.data.apiKey, 'primary-secret-key-abc');
   assert.deepEqual(payload.data.fallbackApiKeys, { fb1: 'fallback-secret-key-xyz' });
-  assert.equal(payload.data.version, 9);
+  assert.equal(payload.data.version, 10);
   assert.equal(payload.data.baseURL, 'https://api.example.com/v1');
 });
 

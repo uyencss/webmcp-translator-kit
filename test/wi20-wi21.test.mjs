@@ -263,11 +263,11 @@ test('WI-21 (b): popup.js implements renderFavoritesSection and add/delete handl
 // ============================================================================
 
 test('WI-21 (c): settings.mjs defines showFavoritesOnly in version 8 defaults, schema, and migration', () => {
-  assert.equal(SETTINGS_VERSION, 9);
+  assert.equal(SETTINGS_VERSION, 10);
   assert.equal(DEFAULT_SETTINGS.showFavoritesOnly, false);
 
   const migrated = migrateSettings({ version: 7 });
-  assert.equal(migrated.version, 9);
+  assert.equal(migrated.version, 10);
   assert.equal(migrated.showFavoritesOnly, false);
 
   const valid = validateSettings({ ...DEFAULT_SETTINGS, showFavoritesOnly: true });

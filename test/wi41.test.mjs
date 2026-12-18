@@ -267,7 +267,7 @@ test('WI-41: buildExportConfig produces complete configuration snapshot without 
   });
 
   // 1. Verify required metadata & settings presence
-  assert.equal(exported.version, 9);
+  assert.equal(exported.version, 10);
   assert.equal(exported.exportedAt, '2026-10-03T18:00:00.000Z');
   assert.equal(exported.baseURL, 'https://ai-proxy.corp.internal/v1');
   assert.equal(exported.model, 'gpt-4o-mini');
@@ -378,7 +378,7 @@ test('WI-41: Settings schema migration from v8 to v9 assigns fabSize: 1.0', () =
   };
 
   const migrated = migrateSettings(v8Settings);
-  assert.equal(migrated.version, 9);
+  assert.equal(migrated.version, 10);
   assert.equal(migrated.fabSize, 1.0);
 });
 

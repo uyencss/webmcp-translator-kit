@@ -1,6 +1,8 @@
 // WebMCP Translator Kit — Popup Module: Fallback Rows
 // Encapsulates dynamic rendering of model fallback rows and controls
 
+import { renderReasoningSelect } from './reasoning-view.mjs';
+
 export function createFallbackRow({
   fb,
   idx,
@@ -17,6 +19,7 @@ export function createFallbackRow({
   onUrlInput,
   onKeyChange,
   onModelChange,
+  onReasoningChange,
   onFavClick
 }) {
   const row = document.createElement('div');
@@ -124,8 +127,28 @@ export function createFallbackRow({
   modelSelect.id = `select-fallback-${idx}`;
   modelSelect.setAttribute('data-index', String(idx));
   modelSelect.setAttribute('aria-label', t(currentUiLocale, 'conn_fallback_model_aria', { index: idx + 1 }));
+
+  // Reasoning level selector (options depend on the selected fallback model)
+  const reasoningSelect = document.createElement('select');
+  reasoningSelect.id = `select-fallback-reasoning-${idx}`;
+  reasoningSelect.setAttribute('aria-label', t(currentUiLocale, 'conn_fallback_reasoning_aria', { index: idx + 1 }));
+  reasoningSelect.title = t(currentUiLocale, 'conn_reasoning_select_title');
+  fb.reasoningEffort = renderReasoningSelect(reasoningSelect, fb.model, fb.reasoningEffort || '', { currentUiLocale, t }) || '';
+  reasoningSelect.addEventListener('change', () => {
+    fb.reasoningEffort = reasoningSelect.value || '';
+    if (typeof onReasoningChange === 'function') onReasoningChange(fb, idx, reasoningSelect.value);
+  });
+
   modelSelect.addEventListener('change', () => {
+    const prevModel = fb.model;
+    const prevEffort = reasoningSelect.value || fb.reasoningEffort || '';
+    if (prevModel && prevEffort) {
+      if (!fb._reasoningByModel) fb._reasoningByModel = {};
+      fb._reasoningByModel[prevModel] = prevEffort;
+    }
     fb.model = modelSelect.value;
+    const remembered = (fb._reasoningByModel && fb._reasoningByModel[fb.model]) || '';
+    fb.reasoningEffort = renderReasoningSelect(reasoningSelect, fb.model, remembered || prevEffort, { currentUiLocale, t }) || '';
     if (typeof updateFallbackStar === 'function') {
       updateFallbackStar(btnFallbackFav, fb, modelSelect);
     }
@@ -149,6 +172,18 @@ export function createFallbackRow({
   }
   modelGroup.appendChild(modelWrap);
   inputsGrid.appendChild(modelGroup);
+
+  // Reasoning level for this fallback model
+  const reasoningGroup = document.createElement('div');
+  reasoningGroup.className = 'form-group';
+  const reasoningLabel = document.createElement('label');
+  reasoningLabel.id = `label-fallback-reasoning-${idx}`;
+  reasoningLabel.className = 'field-title';
+  reasoningLabel.htmlFor = `select-fallback-reasoning-${idx}`;
+  reasoningLabel.textContent = t(currentUiLocale, 'conn_reasoning_label');
+  reasoningGroup.appendChild(reasoningLabel);
+  reasoningGroup.appendChild(reasoningSelect);
+  inputsGrid.appendChild(reasoningGroup);
 
   row.appendChild(inputsGrid);
   if (typeof updateFallbackStar === 'function') {
@@ -202,6 +237,7 @@ export function renderFallbackList({
       onUrlInput: callbacks.onUrlInput,
       onKeyChange: callbacks.onKeyChange,
       onModelChange: callbacks.onModelChange,
+      onReasoningChange: callbacks.onReasoningChange,
       onFavClick: callbacks.onFavClick
     });
     container.appendChild(row);

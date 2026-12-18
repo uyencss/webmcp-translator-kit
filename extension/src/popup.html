@@ -294,6 +294,20 @@
               </button>
             </div>
           </div>
+
+          <div class="form-group">
+            <label for="select-reasoning-effort" id="label-reasoning-effort" class="field-title" data-i18n="conn_reasoning_label">Mức độ suy luận</label>
+            <div class="input-with-button">
+              <span class="field-icon" title="Mức độ suy luận của model — tùy chọn theo từng model" aria-hidden="true" data-i18n-title="conn_reasoning_select_title">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3a4 4 0 0 1 4 4c2.5.5 4 2.5 4 5a5 5 0 0 1 -5 5h-1a4 4 0 0 1 -4 0H9a5 5 0 0 1 -5 -5c0 -2.5 1.5 -4.5 4 -5a4 4 0 0 1 4 -4z"/><path d="M12 3v18"/>
+                </svg>
+              </span>
+              <select id="select-reasoning-effort" aria-label="Chọn mức độ suy luận cho model đang chọn" title="Mức độ suy luận của model — tùy chọn theo từng model" data-i18n-aria-label="conn_reasoning_select_aria" data-i18n-title="conn_reasoning_select_title">
+                <option value="" data-i18n="conn_reasoning_default">Theo mặc định của model</option>
+              </select>
+            </div>
+          </div>
         </div>
 
         <!-- Fallbacks section (Fallback v2) -->
@@ -461,7 +475,7 @@
 
           <div class="config-version-row">
             <span class="config-version-label" id="label-version" data-i18n="config_version_label">Phiên bản</span>
-              <span class="config-version-badge" id="config-version-text">v0.1.5</span>
+              <span class="config-version-badge" id="config-version-text">v0.1.6</span>
           </div>
         </div>
       </div>
@@ -536,7 +550,7 @@
 
     <!-- Footer (right side = live translate status) -->
     <footer class="footer">
-      <span class="footer-brand">WebMCP Translator <span class="footer-dot">•</span> <span class="footer-mode" id="footer-status-summary">v0.1.5</span></span>
+      <span class="footer-brand">WebMCP Translator <span class="footer-dot">•</span> <span class="footer-mode" id="footer-status-summary">v0.1.6</span></span>
       <span class="status-indicator status-footer" id="status-strip" role="status" aria-live="polite" title="Đang kiểm tra trạng thái..." data-i18n-title="status_checking">
         <span class="status-icon" id="status-icon" aria-hidden="true">
           <span class="status-dot"></span>

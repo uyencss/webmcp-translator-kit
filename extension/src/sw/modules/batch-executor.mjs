@@ -6,6 +6,7 @@ export function resolveAttemptCache({
   currentHits = [],
   currentBaseURL = '',
   currentModel = '',
+  currentReasoningEffort = '',
   payload = {},
   storedSettings = {},
   translationCache,
@@ -16,6 +17,7 @@ export function resolveAttemptCache({
   const attemptCacheContext = {
     baseURL: currentBaseURL || '',
     model: currentModel,
+    reasoningEffort: currentReasoningEffort || '',
     sourceLanguage: payload.sourceLanguage || storedSettings.sourceLanguage || 'auto',
     targetLanguage: payload.targetLanguage || storedSettings.targetLanguage || 'vi',
     promptVersion: PROMPT_VERSION
@@ -111,6 +113,7 @@ export function commitTranslatedCache({
   newlyTranslatedItems = [],
   actualBaseURL = '',
   actualModel = '',
+  actualReasoningEffort = '',
   payload = {},
   storedSettings = {},
   PROMPT_VERSION,
@@ -124,6 +127,7 @@ export function commitTranslatedCache({
   const actualCacheContext = {
     baseURL: actualBaseURL || '',
     model: actualModel,
+    reasoningEffort: actualReasoningEffort || '',
     sourceLanguage: payload.sourceLanguage || storedSettings.sourceLanguage || 'auto',
     targetLanguage: payload.targetLanguage || storedSettings.targetLanguage || 'vi',
     promptVersion: PROMPT_VERSION

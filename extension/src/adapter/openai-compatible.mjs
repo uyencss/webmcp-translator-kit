@@ -11,6 +11,7 @@
 
 import { createIncrementalResultsParser } from '../sse-json.mjs';
 import { isSecureOrLoopbackBaseURL } from '../consent.mjs';
+import { normalizeReasoningEffort, reasoningEffortPayload } from '../reasoning.mjs';
 
 
 function normalizeBaseURL(url) {
@@ -466,6 +467,7 @@ export function createOpenAICompatibleAdapter(config = {}) {
     const baseURL = normalizeBaseURL(input.baseURL !== undefined ? input.baseURL : getBaseURL());
     const apiKey = input.apiKey !== undefined ? String(input.apiKey) : getApiKey();
     const targetModel = model || getModel();
+    const reasoningEffort = normalizeReasoningEffort(input.reasoningEffort !== undefined ? input.reasoningEffort : config.reasoningEffort);
 
     // 1. Config check
     const missing = [];
@@ -552,14 +554,14 @@ export function createOpenAICompatibleAdapter(config = {}) {
           { role: 'system', content: systemPrompt },
           { role: 'user', content: JSON.stringify(requestItems) }
         ],
-        temperature: 0.1
+        temperature: 0.1,
+        ...reasoningEffortPayload(reasoningEffort)
       };
 
       let requestBody = JSON.stringify(payload);
 
       let timeoutRetries = 0;
       let networkRetries = 0;
-      let tempRetryAttempted = false;
       let lastErrorResult = null;
 
       while (true) {
@@ -650,11 +652,22 @@ export function createOpenAICompatibleAdapter(config = {}) {
               err.model = targetModel;
               return err;
             }
-            if (status === 400 && !tempRetryAttempted && ('temperature' in payload)) {
-              tempRetryAttempted = true;
+            // HTTP 400 parameter fallback: strip one optional param at a time
+            // and retry. Each field is removed once ('in' check), so at most
+            // 2 parameter retries (temperature, then reasoning_effort).
+            if (status === 400 && ('temperature' in payload)) {
               delete payload.temperature;
               requestBody = JSON.stringify(payload);
               continue;
+            }
+            if (status === 400 && ('reasoning_effort' in payload)) {
+              const msg = String(providerMessage || '').trim();
+              const effortParamError = !msg || /\b400\b|bad request|reasoning|effort|unsupported|unknown|unrecognized|unexpected|invalid|extra|parameter|param|field|argument/i.test(msg);
+              if (effortParamError) {
+                delete payload.reasoning_effort;
+                requestBody = JSON.stringify(payload);
+                continue;
+              }
             }
             if (status === 429) {
               let retryAfterHeader = null;

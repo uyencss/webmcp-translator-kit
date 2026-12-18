@@ -3,6 +3,7 @@
 
 import { normalizeOrigin } from '../../consent.mjs';
 import { DEFAULT_MODEL } from '../../settings.mjs';
+import { normalizeReasoningEffortForModel } from '../../reasoning.mjs';
 
 export const STOP_ERROR_CODES = Object.freeze([
   'HTTP_401',
@@ -214,6 +215,40 @@ export function extractHost(urlStr) {
   }
 }
 
+/**
+ * Resolves the effective primary reasoning effort for a model. When a fallback
+ * was consumed and a configured fallback matches the primary model, that
+ * fallback's effort wins; otherwise the primary settings effort applies.
+ * Shared by resolveFallbackChain and the translate handler's primary cache
+ * context so both compute the same value.
+ */
+function findConsumedFallback(settings = {}, primaryModel, fallbackConsumed) {
+  const configuredFallbacks = Array.isArray(settings.fallbacks) ? settings.fallbacks : [];
+  return fallbackConsumed && configuredFallbacks.find((fb) => fb && fb.model && fb.model.trim() === primaryModel);
+}
+
+export function resolvePrimaryReasoningEffort(settings = {}, model, fallbackConsumed) {
+  const primaryModel = (typeof model === 'string' && model.trim())
+    ? model.trim()
+    : (settings.model || DEFAULT_MODEL);
+  const match = findConsumedFallback(settings, primaryModel, fallbackConsumed);
+  if (match) {
+    return normalizeReasoningEffortForModel(match.reasoningEffort, primaryModel);
+  }
+  return normalizeReasoningEffortForModel(settings.reasoningEffort, primaryModel);
+}
+
+export function resolvePrimaryBaseURL(settings = {}, model, fallbackConsumed) {
+  const primaryModel = (typeof model === 'string' && model.trim())
+    ? model.trim()
+    : (settings.model || DEFAULT_MODEL);
+  const match = findConsumedFallback(settings, primaryModel, fallbackConsumed);
+  if (match && typeof match.baseURL === 'string' && match.baseURL.trim()) {
+    return match.baseURL.trim();
+  }
+  return settings.baseURL || '';
+}
+
 export function resolveFallbackChain(settings = {}, fallbackApiKeys = {}, primaryKey = '') {
   const primaryModel = settings.model || DEFAULT_MODEL;
   const configuredFallbacks = Array.isArray(settings.fallbacks) ? settings.fallbacks : [];
@@ -227,11 +262,15 @@ export function resolveFallbackChain(settings = {}, fallbackApiKeys = {}, primar
       primaryApiKey = fallbackApiKeys[fbId];
     }
   }
+  // v10: carry the resolved effort; omitted when empty so chain entry shapes
+  // stay identical for model-default (no-effort) configurations.
+  const primaryEffort = resolvePrimaryReasoningEffort(settings, primaryModel, Boolean(settings.fallbackConsumed));
   const primaryConfig = {
     id: 'primary',
     baseURL: primaryBaseURL,
     apiKey: primaryApiKey,
-    model: primaryModel
+    model: primaryModel,
+    ...(primaryEffort ? { reasoningEffort: primaryEffort } : {})
   };
 
   const primaryOrigin = primaryConfig.baseURL ? normalizeOrigin(primaryConfig.baseURL) : null;
@@ -245,19 +284,22 @@ export function resolveFallbackChain(settings = {}, fallbackApiKeys = {}, primar
       const fbOrigin = fbBaseURL ? normalizeOrigin(fbBaseURL) : primaryOrigin;
       const hasDedicatedKey = Boolean(fbId && fallbackApiKeys && fallbackApiKeys[fbId]);
 
+      const fbEffort = normalizeReasoningEffortForModel(fb.reasoningEffort, fb.model.trim());
       if (hasDedicatedKey) {
         fallbackConfigs.push({
           id: fbId,
           baseURL: fbBaseURL,
           apiKey: fallbackApiKeys[fbId],
-          model: fb.model.trim()
+          model: fb.model.trim(),
+          ...(fbEffort ? { reasoningEffort: fbEffort } : {})
         });
       } else if (fbOrigin && primaryOrigin && fbOrigin === primaryOrigin) {
         fallbackConfigs.push({
           id: fbId,
           baseURL: fbBaseURL,
           apiKey: primaryKey || '',
-          model: fb.model.trim()
+          model: fb.model.trim(),
+          ...(fbEffort ? { reasoningEffort: fbEffort } : {})
         });
       } else {
         skippedFallbacks.push({
@@ -283,6 +325,7 @@ export function fallbacksEqual(a, b) {
     if (itemA.id !== itemB.id) return false;
     if ((itemA.baseURL || '') !== (itemB.baseURL || '')) return false;
     if (itemA.model !== itemB.model) return false;
+    if ((itemA.reasoningEffort || '') !== (itemB.reasoningEffort || '')) return false;
   }
   return true;
 }

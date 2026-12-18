@@ -105,6 +105,7 @@ export function getPopupElements(doc = (typeof document !== 'undefined' ? docume
     btnDeleteKey: byId('btn-delete-key'),
     keyStatusIndicator: byId('key-status-indicator'),
     selectModel: byId('select-model'),
+    selectReasoningEffort: byId('select-reasoning-effort'),
     btnToggleFavorite: byId('btn-toggle-favorite'),
     btnRefreshModels: byId('btn-refresh-models'),
     btnAddFallback: byId('btn-add-fallback'),

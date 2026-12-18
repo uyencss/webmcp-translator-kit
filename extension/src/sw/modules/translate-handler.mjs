@@ -14,7 +14,7 @@ import {
 } from '../../cache.mjs';
 import { CURRENT_DATA_CONSENT_VERSION, DEFAULT_MODEL } from '../../settings.mjs';
 import { createTypedError } from './security.mjs';
-import { extractHost } from './queue.mjs';
+import { extractHost, resolvePrimaryReasoningEffort, resolvePrimaryBaseURL } from './queue.mjs';
 
 export async function handleTranslateBatchAction({
   message,
@@ -134,9 +134,16 @@ export async function handleTranslateBatchAction({
     ? message.payload.model.trim()
     : null;
   const primaryModel = payloadModel || storedSettings.model || DEFAULT_MODEL;
+  const fallbackConsumed = Boolean(message.payload?.fallbackConsumed);
+  const primaryReasoningEffort = resolvePrimaryReasoningEffort(
+    storedSettings,
+    primaryModel,
+    fallbackConsumed
+  );
   const cacheContext = {
-    baseURL: storedSettings.baseURL || '',
+    baseURL: resolvePrimaryBaseURL(storedSettings, primaryModel, fallbackConsumed) || storedSettings.baseURL || '',
     model: primaryModel,
+    reasoningEffort: primaryReasoningEffort,
     sourceLanguage: message.payload?.sourceLanguage || storedSettings.sourceLanguage || 'auto',
     targetLanguage: message.payload?.targetLanguage || storedSettings.targetLanguage || 'vi',
     promptVersion: PROMPT_VERSION

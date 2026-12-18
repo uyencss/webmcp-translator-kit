@@ -761,10 +761,10 @@ test('sw: v4 favorites migration is serialized with a concurrent settings save',
       sw.dispatchMessage({ action: 'GET_SETTINGS' }, popupSender),
       sw.dispatchMessage({ action: 'SAVE_SETTINGS', settings: { widgetVisible: false } }, popupSender)
     ]);
-    assert.equal(first.settings.version, 9);
+    assert.equal(first.settings.version, 10);
     assert.ok(save?.ok, 'concurrent settings save must succeed');
     const current = await sw.dispatchMessage({ action: 'GET_SETTINGS' }, popupSender);
-    assert.equal(current.settings.version, 9);
+    assert.equal(current.settings.version, 10);
     assert.deepEqual(current.settings.favoriteModelsByBaseURL[PROVIDER_A], ['legacy-favorite']);
     assert.equal(current.settings.widgetVisible, false, 'concurrent partial settings change must survive migration write');
     const writesAfterConcurrentRead = settingsWriteCount;

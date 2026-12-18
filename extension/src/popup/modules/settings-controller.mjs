@@ -5,6 +5,7 @@ import { normalizeOrigin } from '../../consent.mjs';
 import { RATE_LIMIT_BOUNDS } from '../../settings.mjs';
 import { handleDeleteApiKey } from './config-io.mjs';
 import { handleTranslatePage, handleRestorePage } from './page-actions.mjs';
+import { renderReasoningSelect } from './reasoning-view.mjs';
 
 export function hydrateSettingsInputs(settings, {
   SOURCE_LANGS,
@@ -21,6 +22,7 @@ export function hydrateSettingsInputs(settings, {
   inputRateConcurrency,
   keyStatusIndicator,
   inputApiKey,
+  selectReasoningEffort,
   hasStoredKey,
   currentUiLocale,
   t
@@ -39,6 +41,10 @@ export function hydrateSettingsInputs(settings, {
   if (inputRateTab) inputRateTab.value = typeof settings.rateLimits?.tab?.maxBatches === 'number' ? settings.rateLimits.tab.maxBatches : RATE_LIMIT_BOUNDS.tabMaxBatches.default;
   if (inputRateSite) inputRateSite.value = typeof settings.rateLimits?.site?.maxBatches === 'number' ? settings.rateLimits.site.maxBatches : RATE_LIMIT_BOUNDS.siteMaxBatches.default;
   if (inputRateConcurrency) inputRateConcurrency.value = typeof settings.providerConcurrency === 'number' ? settings.providerConcurrency : RATE_LIMIT_BOUNDS.providerConcurrency.default;
+
+  if (selectReasoningEffort) {
+    renderReasoningSelect(selectReasoningEffort, settings.model || DEFAULT_MODEL, settings.reasoningEffort || '', { currentUiLocale, t });
+  }
 
   if (keyStatusIndicator) keyStatusIndicator.textContent = hasStoredKey ? t(currentUiLocale, 'conn_key_stored') : t(currentUiLocale, 'conn_key_not_stored');
   if (inputApiKey && !inputApiKey.value) inputApiKey.placeholder = t(currentUiLocale, hasStoredKey ? 'conn_key_placeholder_saved' : 'conn_api_key_placeholder');
@@ -60,7 +66,7 @@ export function wirePopupFormControls({
     selectTgtLang, checkboxWidgetVisible, checkboxWidgetVisibleAppearance,
     selectUiLocale, selectTheme, selectUiFontScale, inputFabSize, btnResetFabSize,
     privacyNote, btnAddCurrentSite, btnBannerEnableSite, btnTranslate, btnRestore,
-    btnAddFavorite, selectAddFavorite, checkboxFavoritesOnly, selectModel
+    btnAddFavorite, selectAddFavorite, checkboxFavoritesOnly, selectModel, selectReasoningEffort
   } = elements;
 
   if (btnToggleKey && inputApiKey) {
@@ -109,7 +115,7 @@ export function wirePopupFormControls({
       const usedIds = new Set(st.fallbacks.map(f => f.id));
       const nextId = !usedIds.has('fb1') ? 'fb1' : 'fb2';
       const defaultFbModel = RECOMMENDED_MODELS[1] || DEFAULT_MODEL;
-      st.fallbacks.push({ id: nextId, model: defaultFbModel, baseURL: '' });
+      st.fallbacks.push({ id: nextId, model: defaultFbModel, baseURL: '', reasoningEffort: '' });
       actions.renderFallbackRows();
       actions.renderAllModelDropdowns();
       actions.flushAutosave();
@@ -130,6 +136,16 @@ export function wirePopupFormControls({
       getState().savedSettings.showFavoritesOnly = Boolean(checkboxFavoritesOnly.checked);
       actions.renderAllModelDropdowns();
       actions.markDirty();
+    });
+  }
+
+  if (selectReasoningEffort) {
+    selectReasoningEffort.addEventListener('change', () => {
+      if (typeof actions.onReasoningEffortChange === 'function') {
+        actions.onReasoningEffortChange(selectReasoningEffort.value);
+      } else {
+        actions.markDirty();
+      }
     });
   }
 

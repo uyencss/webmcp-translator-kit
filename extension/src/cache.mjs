@@ -2,6 +2,8 @@
 // Contract Version: webmcp-translator-contract/1
 // Pure module: No chrome.* APIs used.
 
+import { normalizeReasoningEffort } from './reasoning.mjs';
+
 export const PROMPT_VERSION = 'v1';
 
 export function countUtf8Bytes(str) {
@@ -33,7 +35,13 @@ export function cacheKey(item, ctx = {}) {
   const baseURL = (ctx.baseURL || '').trim().replace(/\/+$/, '');
   const model = (ctx.model || '').trim();
   const promptVersion = ctx.promptVersion || PROMPT_VERSION;
-  return `${textHash}:${srcLang}:${tgtLang}:${baseURL}:${model}:${promptVersion}`;
+  // v10: absent/'' effort keeps legacy keys byte-identical. Non-empty effort
+  // uses a prefixed JSON tuple so model ids containing '#' cannot collide.
+  const reasoningEffort = normalizeReasoningEffort(ctx.reasoningEffort);
+  if (!reasoningEffort) {
+    return `${textHash}:${srcLang}:${tgtLang}:${baseURL}:${model}:${promptVersion}`;
+  }
+  return `effort:${reasoningEffort}:${JSON.stringify([textHash, srcLang, tgtLang, baseURL, model, promptVersion])}`;
 }
 
 export function createTranslationCache({
