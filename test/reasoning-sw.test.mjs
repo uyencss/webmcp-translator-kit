@@ -314,6 +314,34 @@ test('reasoning-sw: favoriteToggle persists per-favorite reasoning presets and c
   }
 });
 
+test('reasoning-sw: favoriteToggle response reflects migration pruning when metadata rejects effort', async () => {
+  const store = {
+    local: {
+      settings: baseSettings({ fallbacks: [], favoriteModels: [], favoriteModelsByBaseURL: {} }),
+      modelListCache: {
+        baseURL: BASE_URL,
+        models: [{ id: 'gpt-4o', reasoningEfforts: ['low', 'medium', 'high'] }]
+      },
+      sites: { [ORIGIN]: { createdAt: 1 } },
+      api_key: 'sk-test'
+    },
+    session: {}
+  };
+  const { sw, restore } = await loadSwWith(store);
+  try {
+    const add = await sw.dispatchMessage({
+      action: 'SAVE_SETTINGS',
+      settings: { favoriteToggle: { scopeKey: BASE_URL, model: 'gpt-4o', favorite: true, reasoningEffort: 'max' } }
+    }, POPUP_SENDER);
+    assert.equal(add.error, undefined, JSON.stringify(add.error));
+    assert.deepEqual(add.favoriteToggle.favorites, ['gpt-4o']);
+    assert.deepEqual(add.favoriteToggle.reasoningEfforts, {}, 'response must match persisted post-migration state');
+    assert.deepEqual(store.local.settings.favoriteReasoningByBaseURL, {});
+  } finally {
+    restore();
+  }
+});
+
 test('reasoning-sw: TRANSLATE_BATCH forwards primary effort and each fallback effort', async () => {
   const store = {
     local: {

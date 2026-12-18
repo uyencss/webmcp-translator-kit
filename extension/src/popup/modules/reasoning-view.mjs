@@ -21,7 +21,7 @@ function createOptionElement() {
  * is persisted or sent as reasoning_effort. Other models get a leading
  * "model default" ('') option plus their supported efforts.
  */
-export function renderReasoningSelect(selectEl, model, selectedEffort, { currentUiLocale = 'vi', t, modelInfo = null, defaultLabel: customDefaultLabel } = {}) {
+export function renderReasoningSelect(selectEl, model, selectedEffort, { currentUiLocale = 'vi', t, modelInfo = null, defaultLabel: customDefaultLabel, defaultAnnotation } = {}) {
   if (!selectEl) return '';
   const { locked, efforts, defaultEffort } = getReasoningEffortOptions(model, modelInfo);
   selectEl.innerHTML = '';
@@ -29,7 +29,9 @@ export function renderReasoningSelect(selectEl, model, selectedEffort, { current
   const defaultLabel = (typeof customDefaultLabel === 'string' && customDefaultLabel)
     ? customDefaultLabel
     : (t ? t(currentUiLocale, 'conn_reasoning_default') : 'Model default');
-  const annotatedDefault = locked ? (efforts[0] || '') : (defaultEffort || '');
+  const annotatedDefault = defaultAnnotation !== undefined
+    ? defaultAnnotation
+    : (locked ? (efforts[0] || '') : (defaultEffort || ''));
   const defaultOpt = createOptionElement();
   defaultOpt.value = '';
   defaultOpt.textContent = annotatedDefault ? `${defaultLabel} (${annotatedDefault})` : defaultLabel;

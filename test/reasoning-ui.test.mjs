@@ -536,6 +536,67 @@ test('reasoning-ui: auto-site card exposes reasoning select with inheritance, dy
   }
 });
 
+test('reasoning-ui: auto-site initial render preserves stored effort when metadata is not loaded yet', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const populateSelect = (sel, selectedVal) => {
+      sel.innerHTML = '';
+      for (const id of ['', 'opencode-go/glm-5.3-flash', 'opencode-go/deepseek-v4.1-flash']) {
+        const opt = doc.createElement('option');
+        opt.value = id;
+        opt.textContent = id;
+        sel.appendChild(opt);
+      }
+      sel.value = selectedVal || '';
+    };
+    const baseArgs = {
+      idx: 0, currentUiLocale: 'en',
+      SVG_ICONS: { power: '', trash: '' },
+      SOURCE_LANGS: [{ code: 'auto' }], TARGET_LANGS: [{ code: 'vi' }],
+      getLanguageLabel: (l) => l.code,
+      populateSelect, primaryFavorites: () => [],
+      primaryModel: 'opencode-go/deepseek-v4.1-flash',
+      getFavoriteReasoning: () => '', t
+    };
+    const site = {
+      origin: 'https://site.example', mode: 'inherit', autoStart: true,
+      sourceLanguage: null, targetLanguage: null,
+      model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'max'
+    };
+    const card = createAutoSiteCard({ ...baseArgs, site, discoveredModels: [] });
+    doc.register(card);
+    assert.equal(site.reasoningEffort, 'max', 'initial render must not erase metadata-only stored effort');
+
+    const cardWithMeta = createAutoSiteCard({
+      ...baseArgs,
+      site: { ...site },
+      discoveredModels: [{ id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] }]
+    });
+    doc.register(cardWithMeta);
+    const select = findById(cardWithMeta, 'select-site-reasoning-0');
+    assert.deepEqual(optionValues(select), ['', 'low', 'high', 'max']);
+    assert.equal(select.value, 'max');
+
+    // Inheriting sites annotate the actual global effort, not the model default.
+    const inheritSite = {
+      origin: 'https://inherit.example', mode: 'inherit', autoStart: true,
+      sourceLanguage: null, targetLanguage: null, model: null
+    };
+    const inheritCard = createAutoSiteCard({
+      ...baseArgs,
+      site: inheritSite,
+      primaryReasoningEffort: 'low',
+      discoveredModels: [{ id: 'opencode-go/deepseek-v4.1-flash', reasoningEfforts: ['low', 'high'], reasoningDefault: 'high' }]
+    });
+    doc.register(inheritCard);
+    const inheritSelect = findById(inheritCard, 'select-site-reasoning-0');
+    assert.equal(inheritSelect.options[0].textContent, 'Same as global (low)');
+  } finally {
+    restoreDocument();
+  }
+});
+
 test('reasoning-ui: favorites rows render reasoning presets and save changes atomically', async () => {
   const doc = makeFakeDocument();
   installFakeDocument(doc);
@@ -671,6 +732,10 @@ test('reasoning-ui: popup.js syncs reasoning selects and persists reasoningEffor
   const renderAllIdx = popupSrc.indexOf('function renderAllModelDropdowns()');
   const syncIdx = popupSrc.indexOf('syncReasoningSelectsInDom', renderAllIdx);
   assert.ok(renderAllIdx > 0 && syncIdx > renderAllIdx);
+  // Re-rendering auto sites preserves an open add-site draft.
+  const autoSitesSrc = readSrc('popup/modules/auto-sites-controller.mjs');
+  assert.ok(autoSitesSrc.includes("querySelector('.auto-site-draft')"));
+  assert.ok(autoSitesSrc.includes('autoSitesList.prepend(draft)'));
 });
 
 // --- Locales ------------------------------------------------------------------

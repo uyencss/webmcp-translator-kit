@@ -1040,8 +1040,13 @@ test('settings v10: migrateSettings normalizes reasoningEffort against the prima
   assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: 42 }).reasoningEffort, '');
   assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: null }).reasoningEffort, '');
 
-  // Model-mismatch: effort not supported by the model is dropped
-  assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: 'xhigh' }).reasoningEffort, '');
+  // Without /models metadata keep enum-valid values (send-time normalizes);
+  // with metadata, efforts unsupported by the model are dropped.
+  assert.equal(migrateSettings({ model: 'gpt-4o', reasoningEffort: 'xhigh' }).reasoningEffort, 'xhigh');
+  assert.equal(migrateSettings(
+    { model: 'gpt-4o', reasoningEffort: 'xhigh' },
+    { discoveredModels: [{ id: 'gpt-4o', reasoningEfforts: ['low', 'medium', 'high'] }] }
+  ).reasoningEffort, '');
   assert.equal(migrateSettings({ model: 'ag/gemini-3.1-pro-low', reasoningEffort: 'high' }).reasoningEffort, '');
   // Suffix-locked models encode effort in the model id; never persist an override
   assert.equal(migrateSettings({ model: 'ag/gemini-3.1-pro-low', reasoningEffort: 'low' }).reasoningEffort, '');
@@ -1059,8 +1064,8 @@ test('settings v10: migrateSettings/export/import honor dynamically discovered m
     { id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] },
     { id: 'opencode-go/deepseek-v4-pro', reasoningEfforts: ['low', 'high', 'max'] }
   ];
-  // Without metadata the static generic table rejects max.
-  assert.equal(migrateSettings({ model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'max' }).reasoningEffort, '');
+  // Without metadata an enum-valid effort is preserved (cold cache/import).
+  assert.equal(migrateSettings({ model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'max' }).reasoningEffort, 'max');
   // With API metadata max is preserved for primary + fallback.
   const migrated = migrateSettings({
     model: 'opencode-go/glm-5.3-flash',
@@ -1092,11 +1097,11 @@ test('settings v10: migrateSettings keeps fallback reasoningEffort only when val
     { id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: 'low' }
   ]);
 
-  // Unsupported for the fallback model -> key omitted entirely
+  // Unsupported for the fallback model (per /models metadata) -> key omitted entirely
   const mismatched = migrateSettings({
     model: 'gpt-4o',
     fallbacks: [{ id: 'fb1', model: 'gpt-4o-mini', reasoningEffort: 'xhigh' }]
-  });
+  }, { discoveredModels: [{ id: 'gpt-4o-mini', reasoningEfforts: ['low', 'medium', 'high'] }] });
   assert.deepEqual(mismatched.fallbacks, [{ id: 'fb1', model: 'gpt-4o-mini' }]);
   assert.equal('reasoningEffort' in mismatched.fallbacks[0], false);
 
@@ -1129,13 +1134,13 @@ test('settings: per-site autoTranslateSites reasoningEffort migrates, validates,
   assert.equal(migrated.autoTranslateSites[0].reasoningEffort, 'max');
   assert.equal('reasoningEffort' in migrated.autoTranslateSites[1], false);
 
-  // Without metadata max is invalid for the static generic table and omitted.
+  // Without metadata an enum-valid site effort is preserved (validated at send time).
   const noMeta = migrateSettings({
     baseURL: 'http://localhost:8080/v1',
     model: 'gpt-4o',
     autoTranslateSites: [{ origin: 'https://a.example', reasoningEffort: 'max' }]
   });
-  assert.equal('reasoningEffort' in noMeta.autoTranslateSites[0], false);
+  assert.equal(noMeta.autoTranslateSites[0].reasoningEffort, 'max');
 
   const base = {
     version: 10,

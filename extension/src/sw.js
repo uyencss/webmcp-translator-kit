@@ -819,6 +819,16 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
         if (migrated.providerConcurrency) {
           updateProviderConcurrency(migrated.providerConcurrency);
         }
+        if (favoriteToggleResult) {
+          const favScope = favoriteToggleResult.scopeKey;
+          const migratedFavorites = migrated.favoriteModelsByBaseURL && Array.isArray(migrated.favoriteModelsByBaseURL[favScope])
+            ? [...migrated.favoriteModelsByBaseURL[favScope]]
+            : [];
+          const migratedReasoning = migrated.favoriteReasoningByBaseURL && migrated.favoriteReasoningByBaseURL[favScope] && typeof migrated.favoriteReasoningByBaseURL[favScope] === 'object'
+            ? { ...migrated.favoriteReasoningByBaseURL[favScope] }
+            : {};
+          favoriteToggleResult = { ...favoriteToggleResult, favorites: migratedFavorites, reasoningEfforts: migratedReasoning };
+        }
 
         // Only bump revision if fields affecting translation change
         const configChanged = (

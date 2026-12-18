@@ -15,6 +15,7 @@ export function createAutoSiteCard({
   populateSelect,
   primaryFavorites,
   primaryModel = 'ag/gemini-3.1-pro-low',
+  primaryReasoningEffort = '',
   discoveredModels = [],
   getFavoriteReasoning,
   t,
@@ -192,15 +193,19 @@ export function createAutoSiteCard({
     const defaultLabel = site.model
       ? t(currentUiLocale, 'conn_reasoning_default')
       : t(currentUiLocale, 'site_reasoning_inherit');
-    const value = renderReasoningSelect(
+    // Inheriting sites must show the actual global effort, not the model default.
+    const defaultAnnotation = site.model
+      ? undefined
+      : (primaryReasoningEffort ? normalizeReasoningEffortForModel(primaryReasoningEffort, model, modelInfo) : '');
+    return renderReasoningSelect(
       reasoningSelect,
       model,
       selectedEffort !== undefined ? selectedEffort : (site.reasoningEffort || ''),
-      { currentUiLocale, t, modelInfo, defaultLabel }
+      { currentUiLocale, t, modelInfo, defaultLabel, defaultAnnotation }
     );
-    site.reasoningEffort = value || null;
-    return value;
   };
+  // Render must not mutate stored config: discoveredModels may still be empty
+  // during loadSettings, which would erase metadata-only efforts before models load.
   renderSiteReasoning();
   reasoningSelect.addEventListener('change', () => {
     site.reasoningEffort = reasoningSelect.value || null;
@@ -211,13 +216,13 @@ export function createAutoSiteCard({
     const prevEffort = site.reasoningEffort || '';
     site.model = modelSelect.value || null;
     if (!site.model) {
-      renderSiteReasoning('');
+      site.reasoningEffort = renderSiteReasoning('') || null;
     } else {
       const modelInfo = findModelMetadata(discoveredModels, site.model);
       const favRaw = typeof getFavoriteReasoning === 'function' ? getFavoriteReasoning(site.model, '') : '';
       const favEffort = favRaw ? normalizeReasoningEffortForModel(favRaw, site.model, modelInfo) : '';
       const prevValid = prevEffort ? normalizeReasoningEffortForModel(prevEffort, site.model, modelInfo) : '';
-      renderSiteReasoning(favEffort || prevValid || '');
+      site.reasoningEffort = renderSiteReasoning(favEffort || prevValid || '') || null;
     }
     if (typeof onModelChange === 'function') onModelChange(site, modelSelect.value);
   });
@@ -256,6 +261,7 @@ export function renderAutoSitesList({
   populateSelect,
   primaryFavorites,
   primaryModel,
+  primaryReasoningEffort,
   discoveredModels,
   getFavoriteReasoning,
   t,
@@ -289,6 +295,7 @@ export function renderAutoSitesList({
       populateSelect,
       primaryFavorites,
       primaryModel,
+      primaryReasoningEffort,
       discoveredModels,
       getFavoriteReasoning,
       t,

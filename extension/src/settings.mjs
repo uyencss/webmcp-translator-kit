@@ -3,9 +3,23 @@
 
 import { normalizeOrigin, isLoopbackHost, isTailscaleHost, isSecureOrLoopbackBaseURL } from './consent.mjs';
 import { SUPPORTED_UI_LOCALES } from './i18n.mjs';
-import { REASONING_EFFORT_VALUES, findModelMetadata, normalizeReasoningEffortForModel } from './reasoning.mjs';
+import { REASONING_EFFORT_VALUES, findModelMetadata, getReasoningEffortOptions, normalizeReasoningEffort, normalizeReasoningEffortForModel } from './reasoning.mjs';
 
 export { isLoopbackHost, isTailscaleHost, isSecureOrLoopbackBaseURL };
+
+// Persisted effort migration: only prune against model capabilities when /models
+// actually returned reasoning metadata (or the model id is suffix-locked).
+// Otherwise keep enum-valid values so a cold model cache/import cannot erase them.
+function normalizePersistedReasoningEffort(value, model, discoveredModels) {
+  const effort = normalizeReasoningEffort(value);
+  if (!effort) return '';
+  const { locked } = getReasoningEffortOptions(model, null);
+  if (locked) return '';
+  const modelInfo = findModelMetadata(discoveredModels, model);
+  const hasMetadata = Boolean(modelInfo && (Array.isArray(modelInfo.reasoningEfforts) || modelInfo.reasoningSupported === false));
+  if (hasMetadata) return normalizeReasoningEffortForModel(effort, model, modelInfo);
+  return effort;
+}
 
 export const SETTINGS_VERSION = 10;
 export const CURRENT_DATA_CONSENT_VERSION = 2;
@@ -278,10 +292,10 @@ export function migrateSettings(raw, options = {}) {
   }
 
   // v10: reasoningEffort (per-model; '' = model/provider default, do not send the field)
-  res.reasoningEffort = normalizeReasoningEffortForModel(
+  res.reasoningEffort = normalizePersistedReasoningEffort(
     res.reasoningEffort,
     res.model,
-    findModelMetadata(discoveredModels, res.model)
+    discoveredModels
   );
 
   if (typeof res.sourceLanguage !== 'string' || !res.sourceLanguage.trim()) {
@@ -380,10 +394,10 @@ export function migrateSettings(raw, options = {}) {
         }
         // v10: per-fallback reasoning effort; omitted when empty so legacy
         // {id, model} shapes migrate identically.
-        const fbEffort = normalizeReasoningEffortForModel(
+        const fbEffort = normalizePersistedReasoningEffort(
           item.reasoningEffort,
           model,
-          findModelMetadata(discoveredModels, model)
+          discoveredModels
         );
         if (fbEffort) {
           fbObj.reasoningEffort = fbEffort;
@@ -503,7 +517,7 @@ export function migrateSettings(raw, options = {}) {
       for (const [rawModel, rawEffort] of Object.entries(src)) {
         const modelId = typeof rawModel === 'string' ? rawModel.trim() : '';
         if (!modelId || !allowed.has(modelId)) continue;
-        const eff = normalizeReasoningEffortForModel(rawEffort, modelId, findModelMetadata(discoveredModels, modelId));
+        const eff = normalizePersistedReasoningEffort(rawEffort, modelId, discoveredModels);
         if (eff) cleaned[modelId] = eff;
       }
       if (Object.keys(cleaned).length > 0) map[nk] = cleaned;
@@ -521,10 +535,10 @@ export function migrateSettings(raw, options = {}) {
       if (normalized && !seen.has(normalized.origin)) {
         if (normalized.reasoningEffort) {
           const effModel = normalized.model || res.model;
-          const eff = normalizeReasoningEffortForModel(
+          const eff = normalizePersistedReasoningEffort(
             normalized.reasoningEffort,
             effModel,
-            findModelMetadata(discoveredModels, effModel)
+            discoveredModels
           );
           if (eff) normalized.reasoningEffort = eff;
           else delete normalized.reasoningEffort;

@@ -399,10 +399,18 @@ export function createAutoSitePanelController({
   };
   const renderList = () => {
     const st = getState();
+    // Re-renders triggered by model/favorite updates must not wipe an open add-site draft.
+    const draft = autoSitesList ? autoSitesList.querySelector('.auto-site-draft') : null;
+    const draftInput = draft ? draft.querySelector('input') : null;
+    const hadDraftFocus = Boolean(draftInput && typeof document !== 'undefined' && document.activeElement === draftInput);
+    const selStart = hadDraftFocus ? draftInput.selectionStart : null;
+    const selEnd = hadDraftFocus ? draftInput.selectionEnd : null;
+    if (draft && draft.parentNode) draft.parentNode.removeChild(draft);
     renderAutoSitesList({
       container: autoSitesList, autoTranslateSites: st.autoTranslateSites, currentUiLocale: st.currentUiLocale,
       SVG_ICONS, SOURCE_LANGS, TARGET_LANGS, getLanguageLabel, populateSelect, primaryFavorites,
-      primaryModel: st.primaryModel, discoveredModels: st.discoveredModels,
+      primaryModel: st.primaryModel, primaryReasoningEffort: st.primaryReasoningEffort,
+      discoveredModels: st.discoveredModels,
       getFavoriteReasoning: st.getFavoriteReasoning,
       t, refreshSiteDots: refreshDots,
       callbacks: createAutoSiteCallbacks({
@@ -418,6 +426,15 @@ export function createAutoSitePanelController({
         getSettingsNotLoadedMsg, quiesceAutosave
       })
     });
+    if (draft && autoSitesList) {
+      autoSitesList.prepend(draft);
+      if (hadDraftFocus && draftInput) {
+        try {
+          draftInput.focus();
+          if (selStart !== null && selEnd !== null) draftInput.setSelectionRange(selStart, selEnd);
+        } catch {}
+      }
+    }
   };
   const commitSite = (norm) => {
     const st = getState();

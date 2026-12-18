@@ -1404,6 +1404,7 @@ if (typeof document !== 'undefined') {
     getState: () => ({
       activeTab, settingsLoaded, savedSettings, currentConsent, autoTranslateSites, currentUiLocale,
       primaryModel: (selectModel && selectModel.value) || savedSettings.model || DEFAULT_MODEL,
+      primaryReasoningEffort: (selectReasoningEffort && selectReasoningEffort.value) || savedSettings.reasoningEffort || '',
       discoveredModels, getFavoriteReasoning: getFavoriteReasoningForModel
     }),
     setAutoTranslateSites: (list) => { autoTranslateSites = list; },
@@ -1423,7 +1424,10 @@ if (typeof document !== 'undefined') {
       handleAddFavorite, applyUiLocale, applyTheme, applyFontScale, updateFabSizeDisplay,
       openModal, openDraftAutoSite, enableSiteForOrigin, updateStatus, loadConsent, refreshSiteDots,
       updateAutoConsentWarningBanner, setTranslateBusy, startPolling, stopPolling, formatDetail,
-      onReasoningEffortChange: () => markDirty()
+      onReasoningEffortChange: () => {
+        markDirty();
+        if (typeof renderAutoSites === 'function') renderAutoSites();
+      }
     }
   });
 
