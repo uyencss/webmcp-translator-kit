@@ -73,7 +73,7 @@
   border-top: 1px solid rgba(255, 255, 255, 0.04); padding-top: 4px;
 }
 .auto-site-row-model .auto-site-model { flex: 1 1 auto; min-width: 0; }
-.auto-site-row-model .auto-site-reasoning { flex: 0 1 96px; min-width: 74px; }
+.auto-site-row-model .auto-site-reasoning { flex: 0 1 112px; min-width: 96px; }
 .auto-site-row-sub {
   display: flex;
   align-items: center;

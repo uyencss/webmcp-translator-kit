@@ -237,10 +237,14 @@ export async function saveKeysFromInputs({
       throw new Error(t(currentUiLocale, 'err_save_key_failed', { error: (err && err.message) || t(currentUiLocale, 'err_unknown') }));
     }
     onPrimaryStored();
-    if (keyStatusIndicator) keyStatusIndicator.textContent = t(currentUiLocale, 'conn_key_stored');
+    if (keyStatusIndicator) {
+      keyStatusIndicator.setAttribute('data-i18n', 'conn_key_stored');
+      keyStatusIndicator.textContent = t(currentUiLocale, 'conn_key_stored');
+    }
     if (inputApiKey) {
       inputApiKey.value = '';
       inputApiKey.placeholder = t(currentUiLocale, 'conn_key_placeholder_saved');
+      inputApiKey.setAttribute('data-i18n-placeholder', 'conn_key_placeholder_saved');
     }
   }
 
@@ -291,10 +295,14 @@ export async function handleDeleteApiKey({
   }
 
   onKeyDeleted();
-  if (keyStatusIndicator) keyStatusIndicator.textContent = t(currentUiLocale, 'conn_key_not_stored');
+  if (keyStatusIndicator) {
+    keyStatusIndicator.setAttribute('data-i18n', 'conn_key_not_stored');
+    keyStatusIndicator.textContent = t(currentUiLocale, 'conn_key_not_stored');
+  }
   if (inputApiKey) {
     inputApiKey.value = '';
     inputApiKey.placeholder = t(currentUiLocale, 'conn_api_key_placeholder');
+    inputApiKey.setAttribute('data-i18n-placeholder', 'conn_api_key_placeholder');
   }
   if (typeof renderFallbackRows === 'function') renderFallbackRows();
   if (typeof setConfigMsg === 'function') setConfigMsg(configMessageConnect, t(currentUiLocale, 'msg_key_deleted'));

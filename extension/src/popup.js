@@ -939,7 +939,7 @@ if (typeof document !== 'undefined') {
   if (selectModel) {
     selectModel.addEventListener('change', () => {
       renderAllModelDropdowns();
-      pickFavoriteReasoningOption(selectReasoningEffort, selectModel.value, favoriteReasoningByBaseURL[currentFavKey()] || {}, discoveredModels);
+      pickFavoriteReasoningOption(selectReasoningEffort, selectModel.value, getFavoriteReasoningForModel(selectModel.value), discoveredModels);
       evaluateActionReadiness();
       markDirty();
     });

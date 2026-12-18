@@ -68,7 +68,7 @@ export function pickFavoriteReasoningOption(selectEl, model, rawPreference, disc
   const modelInfo = findModelMetadata(discoveredModels, model);
   const pref = normalizeReasoningEffortForModel(rawPreference, model, modelInfo);
   if (!pref) return '';
-  const options = Array.isArray(selectEl.options) ? selectEl.options : [];
+  const options = selectEl.options ? Array.from(selectEl.options) : [];
   if (!options.some((opt) => opt && opt.value === pref)) return '';
   selectEl.value = pref;
   return pref;

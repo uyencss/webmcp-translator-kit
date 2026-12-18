@@ -53,8 +53,16 @@ export function hydrateSettingsInputs(settings, {
     });
   }
 
-  if (keyStatusIndicator) keyStatusIndicator.textContent = hasStoredKey ? t(currentUiLocale, 'conn_key_stored') : t(currentUiLocale, 'conn_key_not_stored');
-  if (inputApiKey && !inputApiKey.value) inputApiKey.placeholder = t(currentUiLocale, hasStoredKey ? 'conn_key_placeholder_saved' : 'conn_api_key_placeholder');
+  if (keyStatusIndicator) {
+    const statusKey = hasStoredKey ? 'conn_key_stored' : 'conn_key_not_stored';
+    keyStatusIndicator.setAttribute('data-i18n', statusKey);
+    keyStatusIndicator.textContent = t(currentUiLocale, statusKey);
+  }
+  if (inputApiKey && !inputApiKey.value) {
+    const placeholderKey = hasStoredKey ? 'conn_key_placeholder_saved' : 'conn_api_key_placeholder';
+    inputApiKey.placeholder = t(currentUiLocale, placeholderKey);
+    inputApiKey.setAttribute('data-i18n-placeholder', placeholderKey);
+  }
 }
 
 export function wirePopupFormControls({

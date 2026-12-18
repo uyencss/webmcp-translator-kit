@@ -15,6 +15,7 @@ import {
 import { createFallbackRow } from '../extension/src/popup/modules/fallback-rows.mjs';
 import { createAutoSiteCard } from '../extension/src/popup/modules/rules-manager.mjs';
 import { renderFavoritesView } from '../extension/src/popup/modules/favorites-view.mjs';
+import { hydrateSettingsInputs } from '../extension/src/popup/modules/settings-controller.mjs';
 import { collectCleanFallbacks, fallbacksChangedForPatch } from '../extension/src/popup/modules/state.mjs';
 import { t, MESSAGES, SUPPORTED_UI_LOCALES } from '../extension/src/i18n.mjs';
 
@@ -456,6 +457,10 @@ test('reasoning-ui: pickFavoriteReasoningOption applies valid favorite presets o
     assert.equal(selectEl.value, 'max');
     assert.equal(pickFavoriteReasoningOption(selectEl, 'opencode-go/glm-5.3-flash', 'max', []), '');
     assert.equal(selectEl.value, 'max');
+    // Real browsers expose HTMLSelectElement.options as an array-like collection.
+    const arrayLikeSelect = { value: '', options: { 0: { value: 'max' }, length: 1 } };
+    assert.equal(pickFavoriteReasoningOption(arrayLikeSelect, 'opencode-go/glm-5.3-flash', 'max', discovered), 'max');
+    assert.equal(arrayLikeSelect.value, 'max');
   } finally {
     restoreDocument();
   }
@@ -659,6 +664,7 @@ test('reasoning-ui: popup.js syncs reasoning selects and persists reasoningEffor
   assert.ok(popupSrc.includes('fallbacksChangedForPatch'));
   assert.ok(popupSrc.includes('onReasoningChange'));
   assert.ok(popupSrc.includes('pickFavoriteReasoningOption'));
+  assert.ok(popupSrc.includes('getFavoriteReasoningForModel(selectModel.value)'));
   assert.ok(popupSrc.includes('favoriteReasoningByBaseURL'));
   assert.ok(popupSrc.includes('renderAutoSites()'));
   // Sync runs as part of renderAllModelDropdowns so model/locale changes refresh options.
@@ -690,4 +696,29 @@ test('reasoning-ui: all 7 locales carry the new reasoning keys with placeholder 
   assert.equal(MESSAGES.vi.conn_reasoning_default, 'Theo mặc định của model');
   assert.equal(MESSAGES.en.conn_reasoning_default, 'Model default');
   assert.equal(t('en', 'conn_fallback_reasoning_aria', { index: 2 }), 'Reasoning level for fallback model 2');
+});
+
+test('reasoning-ui: saved-key hydration keeps data-i18n attrs aligned with stored state', () => {
+  const keyAttrs = {};
+  const inputAttrs = {};
+  const keyStatusIndicator = { textContent: '', setAttribute: (k, v) => { keyAttrs[k] = v; } };
+  const inputApiKey = { value: '', placeholder: '', setAttribute: (k, v) => { inputAttrs[k] = v; } };
+  const baseOpts = {
+    SOURCE_LANGS: [{ code: 'auto' }], TARGET_LANGS: [{ code: 'vi' }], DEFAULT_MODEL: 'gpt-4o',
+    inputBaseUrl: null, selectSrcLang: null, selectTgtLang: null,
+    checkboxWidgetVisible: null, checkboxWidgetVisibleAppearance: null, checkboxFavoritesOnly: null,
+    inputRateTab: null, inputRateSite: null, inputRateConcurrency: null,
+    keyStatusIndicator, inputApiKey, selectReasoningEffort: null, discoveredModels: [],
+    currentUiLocale: 'vi', t
+  };
+  hydrateSettingsInputs({ baseURL: 'http://localhost:8080/v1', sourceLanguage: 'auto', targetLanguage: 'vi' }, { ...baseOpts, hasStoredKey: true });
+  assert.equal(keyStatusIndicator.textContent, t('vi', 'conn_key_stored'));
+  assert.equal(keyAttrs['data-i18n'], 'conn_key_stored');
+  assert.equal(inputApiKey.placeholder, t('vi', 'conn_key_placeholder_saved'));
+  assert.equal(inputAttrs['data-i18n-placeholder'], 'conn_key_placeholder_saved');
+
+  hydrateSettingsInputs({ baseURL: 'http://localhost:8080/v1', sourceLanguage: 'auto', targetLanguage: 'vi' }, { ...baseOpts, hasStoredKey: false });
+  assert.equal(keyStatusIndicator.textContent, t('vi', 'conn_key_not_stored'));
+  assert.equal(keyAttrs['data-i18n'], 'conn_key_not_stored');
+  assert.equal(inputAttrs['data-i18n-placeholder'], 'conn_api_key_placeholder');
 });
