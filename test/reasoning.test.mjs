@@ -6,7 +6,9 @@ import {
   normalizeReasoningEffort,
   getReasoningEffortOptions,
   normalizeReasoningEffortForModel,
-  reasoningEffortPayload
+  reasoningEffortPayload,
+  extractReasoningMetadataFromModel,
+  findModelMetadata
 } from '../extension/src/reasoning.mjs';
 
 test('reasoning: normalizeReasoningEffort accepts known values case-insensitively and rejects others', () => {
@@ -84,4 +86,78 @@ test('reasoning: reasoningEffortPayload only emits reasoning_effort when explici
   assert.deepEqual(reasoningEffortPayload('high'), { reasoning_effort: 'high' });
   assert.deepEqual(reasoningEffortPayload(''), {});
   assert.deepEqual(reasoningEffortPayload('bogus'), {});
+});
+
+test('reasoning: extracts dynamic reasoning metadata from OpenCode /models entries', () => {
+  assert.deepEqual(
+    extractReasoningMetadataFromModel({
+      id: 'opencode-go/glm-5.3-flash',
+      capabilities: { reasoning: { supported: true, effort: ['low', 'high', 'max'] } }
+    }),
+    { reasoningEfforts: ['low', 'high', 'max'] }
+  );
+  assert.deepEqual(
+    extractReasoningMetadataFromModel({
+      id: 'gemini-4-hydrogen',
+      capabilities: { reasoning: { supported: true, effort: ['low', 'medium', 'high', 'xhigh'], default: { type: 'effort', value: 'high' } } }
+    }),
+    { reasoningEfforts: ['low', 'medium', 'high', 'xhigh'], reasoningDefault: 'high' }
+  );
+  assert.deepEqual(
+    extractReasoningMetadataFromModel({
+      id: '9router/cx/gpt-5.6-luna',
+      thinking_levels: ['none', 'low', 'medium', 'high']
+    }),
+    { reasoningEfforts: ['none', 'low', 'medium', 'high'] }
+  );
+  assert.deepEqual(
+    extractReasoningMetadataFromModel({
+      id: 'decision-model',
+      capabilities: { reasoning: { supported: false } }
+    }),
+    { reasoningSupported: false }
+  );
+  assert.equal(extractReasoningMetadataFromModel({ id: 'plain-model' }), null);
+  assert.equal(extractReasoningMetadataFromModel(null), null);
+});
+
+test('reasoning: API metadata overrides the static fallback table', () => {
+  // Static fallback for generic model is low/medium/high; API says low/high/max.
+  assert.deepEqual(getReasoningEffortOptions('opencode-go/glm-5.3-flash').efforts, ['low', 'medium', 'high']);
+  const dynamicInfo = { id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] };
+  assert.deepEqual(getReasoningEffortOptions('opencode-go/glm-5.3-flash', dynamicInfo), {
+    locked: false,
+    efforts: ['low', 'high', 'max']
+  });
+  assert.equal(normalizeReasoningEffortForModel('max', 'opencode-go/glm-5.3-flash', dynamicInfo), 'max');
+  assert.equal(normalizeReasoningEffortForModel('medium', 'opencode-go/glm-5.3-flash', dynamicInfo), '');
+  assert.deepEqual(
+    getReasoningEffortOptions('gemini-4-hydrogen', {
+      id: 'gemini-4-hydrogen',
+      reasoningEfforts: ['low', 'medium', 'high', 'xhigh'],
+      reasoningDefault: 'high'
+    }),
+    { locked: false, efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' }
+  );
+  assert.deepEqual(
+    getReasoningEffortOptions('decision-model', { id: 'decision-model', reasoningSupported: false }),
+    { locked: true, efforts: [] }
+  );
+  assert.equal(normalizeReasoningEffortForModel('high', 'decision-model', { reasoningSupported: false }), '');
+  // Suffix-locked ids still win over dynamic metadata
+  assert.deepEqual(
+    getReasoningEffortOptions('gemini-4-hydrogen-low', { id: 'gemini-4-hydrogen-low', reasoningEfforts: ['low', 'high'] }),
+    { locked: true, efforts: ['low'] }
+  );
+});
+
+test('reasoning: findModelMetadata matches discovered model entries by id', () => {
+  const models = [
+    { id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] },
+    'plain-string'
+  ];
+  assert.equal(findModelMetadata(models, 'opencode-go/glm-5.3-flash').reasoningEfforts[2], 'max');
+  assert.equal(findModelMetadata(models, 'OPENCODE-GO/GLM-5.3-FLASH').reasoningEfforts[0], 'low');
+  assert.equal(findModelMetadata(models, 'missing'), null);
+  assert.equal(findModelMetadata(null, 'opencode-go/glm-5.3-flash'), null);
 });

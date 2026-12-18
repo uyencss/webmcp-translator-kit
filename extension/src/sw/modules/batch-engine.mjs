@@ -2,6 +2,7 @@
 // Encapsulates the complete batch execution loop, fallback cascade, cache lookups, and error logging.
 
 import { DEFAULT_MODEL as SETTINGS_DEFAULT_MODEL } from '../../settings.mjs';
+import { readCachedDiscoveredModels } from './models-discovery.mjs';
 
 export function createBatchEngine({
   getProviderSemaphore,
@@ -114,12 +115,14 @@ export function createBatchEngine({
       storedFbKeys = fbKeysRes.fallback_api_keys || {};
     } catch {}
 
+    const discoveredModels = await readCachedDiscoveredModels(storedSettings.baseURL || '');
     const chain = resolveFallbackChain(
       (payload && typeof payload.model === 'string' && payload.model.trim())
         ? { ...storedSettings, model: payload.model.trim(), fallbackConsumed: Boolean(payload?.fallbackConsumed) }
         : { ...storedSettings, fallbackConsumed: Boolean(payload?.fallbackConsumed) },
       storedFbKeys,
-      primaryKey
+      primaryKey,
+      discoveredModels
     );
     const requestedModel = chain[0]?.model || DEFAULT_MODEL;
 

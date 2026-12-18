@@ -34,7 +34,7 @@ function makeChromeStub(store, permState = { granted: true }) {
     runtime: {
       id: 'test-reasoning-sw',
       lastError: null,
-      getManifest: () => ({ version: '0.1.6' }),
+      getManifest: () => ({ version: '0.1.7' }),
       onMessage: { addListener() {} },
       onInstalled: { addListener() {} },
       onStartup: { addListener() {} },
@@ -160,6 +160,55 @@ test('reasoning-sw: locked model effort stays empty on save and never triggers a
     assert.equal(saved.configRevision, before.configRevision, 'passive save on locked model must not bump revision');
     assert.equal(store.local.settings.reasoningEffort, '');
   } finally {
+    restore();
+  }
+});
+
+test('reasoning-sw: dynamically discovered model metadata persists and forwards API-only effort values', async () => {
+  const base = baseSettings({
+    model: 'opencode-go/glm-5.3-flash',
+    reasoningEffort: '',
+    fallbacks: []
+  });
+  const store = {
+    local: {
+      settings: { ...base, reasoningEffort: 'max' },
+      modelListCache: {
+        baseURL: BASE_URL,
+        models: [{ id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] }]
+      },
+      sites: { [ORIGIN]: { createdAt: 1 } },
+      api_key: 'sk-test'
+    },
+    session: {}
+  };
+  const { sw, restore } = await loadSwWith(store);
+  try {
+    const got = await sw.dispatchMessage({ action: 'GET_SETTINGS' }, POPUP_SENDER);
+    assert.equal(got.settings.reasoningEffort, 'max', 'cached API metadata must preserve max for glm-5.3-flash');
+    const saved = await sw.dispatchMessage({ action: 'SAVE_SETTINGS', settings: { theme: 'light' } }, POPUP_SENDER);
+    assert.equal(saved.error, undefined);
+    assert.equal(store.local.settings.reasoningEffort, 'max');
+
+    const calls = [];
+    sw._setTranslateBatchForTest(async (input) => {
+      calls.push({ model: input.model, reasoningEffort: input.reasoningEffort });
+      return { results: input.items.map((it) => ({ id: it.id, revision: it.revision, text: 'vi:ok' })) };
+    });
+    const res = await sw.dispatchMessage({
+      action: 'TRANSLATE_BATCH',
+      epoch: 1,
+      payload: {
+        items: [{ id: 'i1', text: 'Hello', revision: 0 }],
+        sourceLanguage: 'en',
+        targetLanguage: 'vi',
+        model: 'opencode-go/glm-5.3-flash'
+      }
+    }, CONTENT_SENDER);
+    assert.equal(res.error, undefined, JSON.stringify(res.error));
+    assert.deepEqual(calls, [{ model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'max' }]);
+  } finally {
+    sw._setTranslateBatchForTest(null);
     restore();
   }
 });

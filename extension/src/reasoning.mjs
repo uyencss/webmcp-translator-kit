@@ -47,15 +47,97 @@ function stripProviderPrefix(modelId) {
   return modelId.replace(PROVIDER_PREFIX_RE, '');
 }
 
+function normalizeEffortList(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    const raw = typeof item === 'string'
+      ? item
+      : (item && typeof item === 'object' ? (item.value ?? item.effort ?? '') : '');
+    const effort = normalizeReasoningEffort(raw);
+    if (effort && !out.includes(effort)) out.push(effort);
+  }
+  return out;
+}
+
+/**
+ * Extracts normalized reasoning metadata from an OpenAI-compatible /models
+ * entry. Supports OpenCode (`capabilities.reasoning.effort`), 9Router
+ * (`thinking_levels`), and common effort-array aliases.
+ *
+ * @param {unknown} rawModel
+ * @returns {{ reasoningEfforts?: string[], reasoningDefault?: string, reasoningSupported?: boolean }|null}
+ */
+export function extractReasoningMetadataFromModel(rawModel) {
+  if (!rawModel || typeof rawModel !== 'object') return null;
+  const reasoning = rawModel.capabilities && typeof rawModel.capabilities === 'object'
+    ? rawModel.capabilities.reasoning
+    : null;
+  const candidates = [
+    reasoning && typeof reasoning === 'object' ? reasoning.effort : null,
+    reasoning && typeof reasoning === 'object' ? reasoning.efforts : null,
+    rawModel.thinking_levels,
+    rawModel.reasoning_efforts,
+    rawModel.reasoningEfforts,
+    rawModel.efforts
+  ];
+  let reasoningEfforts = [];
+  for (const candidate of candidates) {
+    const normalized = normalizeEffortList(candidate);
+    if (normalized.length > 0) {
+      reasoningEfforts = normalized;
+      break;
+    }
+  }
+  const rawDefault = reasoning && typeof reasoning === 'object' ? reasoning.default : null;
+  const defaultEffort = normalizeReasoningEffort(
+    typeof rawDefault === 'string'
+      ? rawDefault
+      : (rawDefault && typeof rawDefault === 'object' ? (rawDefault.value ?? rawDefault.effort ?? '') : '')
+  );
+  const meta = {};
+  if (reasoningEfforts.length > 0) {
+    meta.reasoningEfforts = reasoningEfforts;
+    if (defaultEffort && reasoningEfforts.includes(defaultEffort)) {
+      meta.reasoningDefault = defaultEffort;
+    }
+  } else if (reasoning && typeof reasoning === 'object' && reasoning.supported === false) {
+    meta.reasoningSupported = false;
+  }
+  return Object.keys(meta).length > 0 ? meta : null;
+}
+
+/**
+ * Finds the discovered /models metadata entry for a model id.
+ *
+ * @param {unknown} discoveredModels
+ * @param {unknown} model
+ * @returns {Record<string, any>|null}
+ */
+export function findModelMetadata(discoveredModels, model) {
+  if (!Array.isArray(discoveredModels) || typeof model !== 'string' || !model.trim()) return null;
+  const target = model.trim();
+  const lower = target.toLowerCase();
+  for (const entry of discoveredModels) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (typeof entry.id === 'string' && (entry.id === target || entry.id.toLowerCase() === lower)) {
+      return entry;
+    }
+  }
+  return null;
+}
+
 /**
  * Returns the reasoning effort options supported for a model id.
+ * API-provided metadata (`modelInfo`) wins over the static fallback table.
  * Suffix-encoded models (e.g. gemini-4-hydrogen-low) are locked to the
  * effort encoded in the model id because the model name itself selects it.
  *
  * @param {unknown} model
- * @returns {{ locked: boolean, efforts: ReadonlyArray<string> }}
+ * @param {Record<string, any>|null} [modelInfo]
+ * @returns {{ locked: boolean, efforts: ReadonlyArray<string>, defaultEffort?: string }}
  */
-export function getReasoningEffortOptions(model) {
+export function getReasoningEffortOptions(model, modelInfo = null) {
   const id = normalizeModelId(model);
   if (!id) return { locked: false, efforts: GENERIC_EFFORTS };
 
@@ -63,6 +145,21 @@ export function getReasoningEffortOptions(model) {
   const suffixMatch = base.match(LOCKED_SUFFIX_RE);
   if (suffixMatch) {
     return { locked: true, efforts: Object.freeze([suffixMatch[1]]) };
+  }
+
+  if (modelInfo && modelInfo.reasoningSupported === false) {
+    return { locked: true, efforts: Object.freeze([]) };
+  }
+  if (modelInfo && Array.isArray(modelInfo.reasoningEfforts)) {
+    const dynamicEfforts = normalizeEffortList(modelInfo.reasoningEfforts);
+    if (dynamicEfforts.length > 0) {
+      const result = { locked: false, efforts: Object.freeze(dynamicEfforts) };
+      const defaultEffort = normalizeReasoningEffort(modelInfo.reasoningDefault);
+      if (defaultEffort && dynamicEfforts.includes(defaultEffort)) {
+        result.defaultEffort = defaultEffort;
+      }
+      return result;
+    }
   }
 
   if (/^(?:9router\/)?cx\/gpt-5\.6-luna(?:$|[-/])/.test(id)) {
@@ -97,8 +194,8 @@ export function getReasoningEffortOptions(model) {
  * @param {unknown} model
  * @returns {string}
  */
-export function normalizeReasoningEffortForModel(value, model) {
-  const { locked, efforts } = getReasoningEffortOptions(model);
+export function normalizeReasoningEffortForModel(value, model, modelInfo = null) {
+  const { locked, efforts } = getReasoningEffortOptions(model, modelInfo);
   // Suffix-locked models already encode their reasoning level in the model id;
   // do not invent or send a redundant reasoning_effort override for them.
   if (locked) return '';

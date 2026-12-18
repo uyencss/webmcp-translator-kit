@@ -8,6 +8,21 @@ import { isSecureOrLoopbackBaseURL, normalizeOrigin } from '../../consent.mjs';
 export const MODEL_CACHE_FRESH_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const MODEL_CACHE_STALE_MAX_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
+// Reads discovered /models metadata (including reasoning capabilities) cached
+// by listModels for the active Base URL; returns [] when unavailable/mismatched.
+export async function readCachedDiscoveredModels(baseURL = '') {
+  try {
+    if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) return [];
+    const res = await chrome.storage.local.get(['modelListCache']);
+    const cache = res && res.modelListCache;
+    if (!cache || !Array.isArray(cache.models)) return [];
+    if (baseURL && cache.baseURL && String(cache.baseURL).trim() !== String(baseURL).trim()) return [];
+    return cache.models;
+  } catch {
+    return [];
+  }
+}
+
 // Hash full key + baseURL into SHA-256 hex string (zero key material stored)
 export async function computeKeyFingerprint(key, baseURL) {
   if (!key) return '';

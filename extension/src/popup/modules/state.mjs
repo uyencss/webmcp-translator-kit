@@ -8,6 +8,7 @@ import {
   clampFabSize
 } from '../../settings.mjs';
 import { getReasoningSelectValue } from './reasoning-view.mjs';
+import { findModelMetadata } from '../../reasoning.mjs';
 
 export function clampRateLimitTunables({ tabBatches, siteBatches, concurrency } = {}) {
   return {
@@ -46,7 +47,8 @@ export function collectCleanFallbacks({
   isSecureOrLoopbackBaseURL,
   currentUiLocale,
   t,
-  DEFAULT_MODEL = 'ag/gemini-3.1-pro-low'
+  DEFAULT_MODEL = 'ag/gemini-3.1-pro-low',
+  discoveredModels = []
 } = {}) {
   const out = [];
   for (let i = 0; i < fallbacks.length; i++) {
@@ -61,7 +63,12 @@ export function collectCleanFallbacks({
       }
     }
     const fbReasoningSelect = doc ? doc.getElementById(`select-fallback-reasoning-${i}`) : null;
-    const effort = getReasoningSelectValue(fbReasoningSelect, fb.reasoningEffort || '', fbModel);
+    const effort = getReasoningSelectValue(
+      fbReasoningSelect,
+      fb.reasoningEffort || '',
+      fbModel,
+      findModelMetadata(discoveredModels, fbModel)
+    );
     const entry = { id: fb.id || `fb${i + 1}`, model: fbModel, baseURL: fbUrl || undefined };
     if (effort) entry.reasoningEffort = effort;
     out.push(entry);

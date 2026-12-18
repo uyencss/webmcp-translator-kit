@@ -42,6 +42,7 @@ import { clearErrorLogs, deduplicateLogEntries, fetchErrorLogEntries, isRetryabl
 import { getAppVersion, sendRuntimeMessage, setConfigToastMessage, resolveModalOpener, handleRovingTabKeydown, exposeWindowHelpers, removeFallbackEntry } from './popup/modules/log-modal-controller.mjs';
 import { hydrateSettingsInputs, wirePopupFormControls } from './popup/modules/settings-controller.mjs';
 import { resolvePrimaryReasoningPatch, syncReasoningSelectsInDom } from './popup/modules/reasoning-view.mjs';
+import { findModelMetadata } from './reasoning.mjs';
 import { SVG_ICONS } from './popup/modules/icons.mjs';
 
 export { buildExportPayload };
@@ -225,7 +226,7 @@ if (typeof document !== 'undefined') {
   function sendMsg(message) { return sendRuntimeMessage(message); }
 
   function collectCleanFallbacks() {
-    return collectCleanFallbacksModule({ fallbacks, doc: document, isSecureOrLoopbackBaseURL, currentUiLocale, t, DEFAULT_MODEL });
+    return collectCleanFallbacksModule({ fallbacks, doc: document, isSecureOrLoopbackBaseURL, currentUiLocale, t, DEFAULT_MODEL, discoveredModels });
   }
 
   function collectSettingsPatch() {
@@ -241,7 +242,7 @@ if (typeof document !== 'undefined') {
     const fbRes = collectCleanFallbacks();
     if (fbRes.error) return { patch: null, error: fbRes.error };
     const effectiveModel = selectModel && selectModel.value ? selectModel.value : (savedSettings.model || DEFAULT_MODEL);
-    const reasoningPatch = resolvePrimaryReasoningPatch({ selectReasoningEffort, effectiveModel, savedSettings });
+    const reasoningPatch = resolvePrimaryReasoningPatch({ selectReasoningEffort, effectiveModel, savedSettings, discoveredModels });
     // Favorites are saved only by their star controls. A full form patch must
     // not echo a stale popup map over changes made in another open popup.
     const patch = {
@@ -481,7 +482,7 @@ if (typeof document !== 'undefined') {
 
   async function triggerExportConfig() {
     return executeExportConfig(arguments[0] || {}, {
-      checkboxExportKeys, savedSettings, inputApiKey, hasStoredKey, currentUiLocale, t, updateStatus
+      checkboxExportKeys, savedSettings, inputApiKey, hasStoredKey, currentUiLocale, t, updateStatus, discoveredModels
     });
   }
 
@@ -491,7 +492,7 @@ if (typeof document !== 'undefined') {
     const lockedControls = [];
     try {
       if (file.size > 1_000_000) throw new Error('Configuration file is too large');
-      const imported = parseImportConfig(await file.text());
+      const imported = parseImportConfig(await file.text(), { discoveredModels });
       const confirmFn = (typeof window !== 'undefined' && typeof window.confirm === 'function')
         ? window.confirm
         : (typeof globalThis !== 'undefined' && typeof globalThis.confirm === 'function' ? globalThis.confirm : null);
@@ -985,6 +986,7 @@ if (typeof document !== 'undefined') {
       container: fallbackListEl, fallbacks, btnAddFallback, currentUiLocale, SVG_ICONS,
       fallbackKeyPresence, favKeyForFallback, getFavoritesForKey, updateFallbackStar,
       populateSelect, t, wireFavButton: wireFallbackFavButton,
+      getModelInfo: (modelId) => findModelMetadata(discoveredModels, modelId),
       callbacks: {
         onRemove: (fb, idx) => removeFallbackEntry(fb, idx, {
           isSettingsLoaded: () => settingsLoaded, setConfigMsg, configMessageConnect,
@@ -1006,7 +1008,7 @@ if (typeof document !== 'undefined') {
       autoTranslateSites, currentUiLocale, t, primaryFavorites, updateStarButton,
       renderFavoritesSection
     });
-    syncReasoningSelectsInDom({ selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL, fallbacks, doc: document, currentUiLocale, t });
+    syncReasoningSelectsInDom({ selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL, fallbacks, discoveredModels, doc: document, currentUiLocale, t });
   }
 
   // Model Loading via LIST_MODELS (Cache-First)
@@ -1106,7 +1108,7 @@ if (typeof document !== 'undefined') {
             SOURCE_LANGS, TARGET_LANGS, DEFAULT_MODEL, inputBaseUrl, selectSrcLang, selectTgtLang,
             checkboxWidgetVisible, checkboxWidgetVisibleAppearance, checkboxFavoritesOnly,
             inputRateTab, inputRateSite, inputRateConcurrency, keyStatusIndicator, inputApiKey,
-            selectReasoningEffort,
+            selectReasoningEffort, discoveredModels,
             hasStoredKey, currentUiLocale: resp.settings.uiLocale || 'vi', t
           });
 

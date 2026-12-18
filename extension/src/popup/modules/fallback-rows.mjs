@@ -20,8 +20,10 @@ export function createFallbackRow({
   onKeyChange,
   onModelChange,
   onReasoningChange,
+  getModelInfo,
   onFavClick
 }) {
+  const modelInfoFor = (modelId) => (typeof getModelInfo === 'function' ? getModelInfo(modelId) : null);
   const row = document.createElement('div');
   row.className = 'fallback-row';
   row.id = `fallback-row-${idx}`;
@@ -133,7 +135,7 @@ export function createFallbackRow({
   reasoningSelect.id = `select-fallback-reasoning-${idx}`;
   reasoningSelect.setAttribute('aria-label', t(currentUiLocale, 'conn_fallback_reasoning_aria', { index: idx + 1 }));
   reasoningSelect.title = t(currentUiLocale, 'conn_reasoning_select_title');
-  fb.reasoningEffort = renderReasoningSelect(reasoningSelect, fb.model, fb.reasoningEffort || '', { currentUiLocale, t }) || '';
+  fb.reasoningEffort = renderReasoningSelect(reasoningSelect, fb.model, fb.reasoningEffort || '', { currentUiLocale, t, modelInfo: modelInfoFor(fb.model) }) || '';
   reasoningSelect.addEventListener('change', () => {
     fb.reasoningEffort = reasoningSelect.value || '';
     if (typeof onReasoningChange === 'function') onReasoningChange(fb, idx, reasoningSelect.value);
@@ -148,7 +150,7 @@ export function createFallbackRow({
     }
     fb.model = modelSelect.value;
     const remembered = (fb._reasoningByModel && fb._reasoningByModel[fb.model]) || '';
-    fb.reasoningEffort = renderReasoningSelect(reasoningSelect, fb.model, remembered || prevEffort, { currentUiLocale, t }) || '';
+    fb.reasoningEffort = renderReasoningSelect(reasoningSelect, fb.model, remembered || prevEffort, { currentUiLocale, t, modelInfo: modelInfoFor(fb.model) }) || '';
     if (typeof updateFallbackStar === 'function') {
       updateFallbackStar(btnFallbackFav, fb, modelSelect);
     }
@@ -204,6 +206,7 @@ export function renderFallbackList({
   getFavoritesForKey,
   updateFallbackStar,
   populateSelect,
+  getModelInfo,
   t,
   wireFavButton,
   callbacks = {}
@@ -238,6 +241,7 @@ export function renderFallbackList({
       onKeyChange: callbacks.onKeyChange,
       onModelChange: callbacks.onModelChange,
       onReasoningChange: callbacks.onReasoningChange,
+      getModelInfo,
       onFavClick: callbacks.onFavClick
     });
     container.appendChild(row);

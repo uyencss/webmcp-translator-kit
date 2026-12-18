@@ -346,7 +346,7 @@ export async function handleWidgetSetModeAction({
       if (modelChanged) {
         nextSettings.model = newModel;
       }
-      const merged = migrateSettings(nextSettings);
+      const merged = await migrateSettings(nextSettings);
       await chrome.storage.local.set({ settings: merged });
       notifyAllWidgetStateChanged();
     }
@@ -394,7 +394,7 @@ export async function handleWidgetSetVisibleAction({
     const oldSettings = await getStoredSettings({ persistMigration: false });
     if (oldSettings.widgetVisible !== visible) {
       const nextSettings = { ...oldSettings, widgetVisible: visible };
-      const merged = migrateSettings(nextSettings);
+      const merged = await migrateSettings(nextSettings);
       await chrome.storage.local.set({ settings: merged });
       notifyAllWidgetStateChanged({ widgetVisible: visible });
     }

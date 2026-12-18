@@ -3,7 +3,7 @@
 
 import { normalizeOrigin } from '../../consent.mjs';
 import { DEFAULT_MODEL } from '../../settings.mjs';
-import { normalizeReasoningEffortForModel } from '../../reasoning.mjs';
+import { findModelMetadata, normalizeReasoningEffortForModel } from '../../reasoning.mjs';
 
 export const STOP_ERROR_CODES = Object.freeze([
   'HTTP_401',
@@ -227,15 +227,16 @@ function findConsumedFallback(settings = {}, primaryModel, fallbackConsumed) {
   return fallbackConsumed && configuredFallbacks.find((fb) => fb && fb.model && fb.model.trim() === primaryModel);
 }
 
-export function resolvePrimaryReasoningEffort(settings = {}, model, fallbackConsumed) {
+export function resolvePrimaryReasoningEffort(settings = {}, model, fallbackConsumed, discoveredModels = []) {
   const primaryModel = (typeof model === 'string' && model.trim())
     ? model.trim()
     : (settings.model || DEFAULT_MODEL);
+  const modelInfo = findModelMetadata(discoveredModels, primaryModel);
   const match = findConsumedFallback(settings, primaryModel, fallbackConsumed);
   if (match) {
-    return normalizeReasoningEffortForModel(match.reasoningEffort, primaryModel);
+    return normalizeReasoningEffortForModel(match.reasoningEffort, primaryModel, modelInfo);
   }
-  return normalizeReasoningEffortForModel(settings.reasoningEffort, primaryModel);
+  return normalizeReasoningEffortForModel(settings.reasoningEffort, primaryModel, modelInfo);
 }
 
 export function resolvePrimaryBaseURL(settings = {}, model, fallbackConsumed) {
@@ -249,7 +250,7 @@ export function resolvePrimaryBaseURL(settings = {}, model, fallbackConsumed) {
   return settings.baseURL || '';
 }
 
-export function resolveFallbackChain(settings = {}, fallbackApiKeys = {}, primaryKey = '') {
+export function resolveFallbackChain(settings = {}, fallbackApiKeys = {}, primaryKey = '', discoveredModels = []) {
   const primaryModel = settings.model || DEFAULT_MODEL;
   const configuredFallbacks = Array.isArray(settings.fallbacks) ? settings.fallbacks : [];
   const match = settings.fallbackConsumed && configuredFallbacks.find((fb) => fb && fb.model && fb.model.trim() === primaryModel);
@@ -264,7 +265,7 @@ export function resolveFallbackChain(settings = {}, fallbackApiKeys = {}, primar
   }
   // v10: carry the resolved effort; omitted when empty so chain entry shapes
   // stay identical for model-default (no-effort) configurations.
-  const primaryEffort = resolvePrimaryReasoningEffort(settings, primaryModel, Boolean(settings.fallbackConsumed));
+  const primaryEffort = resolvePrimaryReasoningEffort(settings, primaryModel, Boolean(settings.fallbackConsumed), discoveredModels);
   const primaryConfig = {
     id: 'primary',
     baseURL: primaryBaseURL,
@@ -284,7 +285,11 @@ export function resolveFallbackChain(settings = {}, fallbackApiKeys = {}, primar
       const fbOrigin = fbBaseURL ? normalizeOrigin(fbBaseURL) : primaryOrigin;
       const hasDedicatedKey = Boolean(fbId && fallbackApiKeys && fallbackApiKeys[fbId]);
 
-      const fbEffort = normalizeReasoningEffortForModel(fb.reasoningEffort, fb.model.trim());
+      const fbEffort = normalizeReasoningEffortForModel(
+        fb.reasoningEffort,
+        fb.model.trim(),
+        findModelMetadata(discoveredModels, fb.model.trim())
+      );
       if (hasDedicatedKey) {
         fallbackConfigs.push({
           id: fbId,

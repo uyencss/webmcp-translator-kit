@@ -10,13 +10,15 @@ export function buildExportPayload({
   includeKeys = false,
   apiKey = '',
   fallbackApiKeys = {},
-  exportedAt
+  exportedAt,
+  discoveredModels = []
 } = {}) {
   const baseConfig = buildExportConfig({
     settings,
     fallbackKeyPresence,
     hasStoredKey,
-    exportedAt
+    exportedAt,
+    discoveredModels
   });
 
   if (!includeKeys) {
@@ -61,7 +63,8 @@ export async function executeExportConfig(options = {}, {
   hasStoredKey,
   currentUiLocale,
   t,
-  updateStatus
+  updateStatus,
+  discoveredModels = []
 }) {
   let includeKeys = false;
   if (options && typeof options.withKeys === 'boolean') {
@@ -115,7 +118,8 @@ export async function executeExportConfig(options = {}, {
     hasStoredKey: Boolean(hasStoredKey || storedApiKey),
     includeKeys: confirmedWithKeys,
     apiKey: storedApiKey,
-    fallbackApiKeys: storedFbKeys
+    fallbackApiKeys: storedFbKeys,
+    discoveredModels
   });
 
   try {
@@ -147,14 +151,15 @@ export async function executeImportConfig(file, {
   renderAllModelDropdowns,
   evaluateActionReadiness,
   inputImportConfigConnect,
-  setImportInProgress
+  setImportInProgress,
+  discoveredModels = []
 }) {
   if (!file) return;
   let settingsSaved = false;
   const lockedControls = [];
   try {
     if (file.size > 1_000_000) throw new Error('Configuration file is too large');
-    const imported = parseImportConfig(await file.text());
+    const imported = parseImportConfig(await file.text(), { discoveredModels });
     const confirmFn = (typeof window !== 'undefined' && typeof window.confirm === 'function')
       ? window.confirm
       : (typeof globalThis !== 'undefined' && typeof globalThis.confirm === 'function' ? globalThis.confirm : null);

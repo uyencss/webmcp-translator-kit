@@ -35,6 +35,10 @@ export interface TranslateBatchInput {
   apiKey?: string;        // Optional per-call override for fallback attempts
   reasoningEffort?: string; // Optional per-model reasoning_effort; omitted/empty = do not send
 }
+// GET /models entries may carry reasoning metadata (OpenCode: capabilities.reasoning.effort,
+// supported, default; 9Router: thinking_levels; or reasoning_efforts/efforts). The extension
+// preserves these fields in model discovery and derives UI options dynamically, falling back
+// to a static family table only when the endpoint exposes no metadata.
 
 export interface TranslationProvider {
   /**

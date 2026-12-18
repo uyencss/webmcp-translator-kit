@@ -3,7 +3,7 @@
 
 import { normalizeOrigin, isLoopbackHost, isTailscaleHost, isSecureOrLoopbackBaseURL } from './consent.mjs';
 import { SUPPORTED_UI_LOCALES } from './i18n.mjs';
-import { REASONING_EFFORT_VALUES, normalizeReasoningEffortForModel } from './reasoning.mjs';
+import { REASONING_EFFORT_VALUES, findModelMetadata, normalizeReasoningEffortForModel } from './reasoning.mjs';
 
 export { isLoopbackHost, isTailscaleHost, isSecureOrLoopbackBaseURL };
 
@@ -246,10 +246,11 @@ function cleanFavoriteList(list) {
  * @param {unknown} raw
  * @returns {Record<string, any>}
  */
-export function migrateSettings(raw) {
+export function migrateSettings(raw, options = {}) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
   }
+  const discoveredModels = Array.isArray(options && options.discoveredModels) ? options.discoveredModels : [];
 
   // Clone to avoid mutating caller object
   const res = { ...raw };
@@ -272,7 +273,11 @@ export function migrateSettings(raw) {
   }
 
   // v10: reasoningEffort (per-model; '' = model/provider default, do not send the field)
-  res.reasoningEffort = normalizeReasoningEffortForModel(res.reasoningEffort, res.model);
+  res.reasoningEffort = normalizeReasoningEffortForModel(
+    res.reasoningEffort,
+    res.model,
+    findModelMetadata(discoveredModels, res.model)
+  );
 
   if (typeof res.sourceLanguage !== 'string' || !res.sourceLanguage.trim()) {
     res.sourceLanguage = DEFAULT_SETTINGS.sourceLanguage;
@@ -370,7 +375,11 @@ export function migrateSettings(raw) {
         }
         // v10: per-fallback reasoning effort; omitted when empty so legacy
         // {id, model} shapes migrate identically.
-        const fbEffort = normalizeReasoningEffortForModel(item.reasoningEffort, model);
+        const fbEffort = normalizeReasoningEffortForModel(
+          item.reasoningEffort,
+          model,
+          findModelMetadata(discoveredModels, model)
+        );
         if (fbEffort) {
           fbObj.reasoningEffort = fbEffort;
         }
@@ -894,8 +903,8 @@ export function validateSettings(settings) {
  * @param {string} [params.exportedAt] - ISO timestamp string.
  * @returns {Record<string, any>}
  */
-export function buildExportConfig({ settings, fallbackKeyPresence = {}, hasStoredKey = false, exportedAt } = {}) {
-  const s = migrateSettings(settings);
+export function buildExportConfig({ settings, fallbackKeyPresence = {}, hasStoredKey = false, exportedAt, discoveredModels = [] } = {}) {
+  const s = migrateSettings(settings, { discoveredModels });
   const ts = (typeof exportedAt === 'string' && exportedAt.trim()) ? exportedAt.trim() : new Date().toISOString();
 
   const getFallbackHasKey = (fbId) => {
@@ -965,7 +974,7 @@ const IMPORTABLE_SETTING_KEYS = Object.freeze([
  * @param {string|unknown} input
  * @returns {{ settings: Record<string, any>, apiKey: string, fallbackApiKeys: Record<string, string>, includesKeys: boolean }}
  */
-export function parseImportConfig(input) {
+export function parseImportConfig(input, options = {}) {
   let raw = input;
   if (typeof input === 'string') {
     if (input.length > 1_000_000) throw new Error('Configuration file is too large');
@@ -1014,7 +1023,7 @@ export function parseImportConfig(input) {
 
   const validation = validateSettings(settingsInput);
   if (!validation.valid) throw new Error((validation.errors || []).join('; '));
-  const settings = migrateSettings(settingsInput);
+  const settings = migrateSettings(settingsInput, { discoveredModels: options && options.discoveredModels });
   // Consent is device-local and must be left to the destination installation.
   delete settings.dataConsent;
 

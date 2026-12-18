@@ -144,7 +144,8 @@ import {
 import {
   computeKeyFingerprint as computeKeyFingerprintModule,
   checkBaseUrlPermission as checkBaseUrlPermissionModule,
-  listModelsWithContext
+  listModelsWithContext,
+  readCachedDiscoveredModels
 } from './sw/modules/models-discovery.mjs';
 
 export {
@@ -678,6 +679,11 @@ if (typeof chrome !== 'undefined' && chrome.permissions && chrome.permissions.on
 
 // serializeSettingsWrite is initialized with storageManager above
 
+async function migrateSettingsWithModels(raw) {
+  const baseURL = raw && typeof raw === 'object' ? (raw.baseURL || '') : '';
+  return migrateSettings(raw, { discoveredModels: await readCachedDiscoveredModels(baseURL) });
+}
+
 // Runtime Message Handler
 async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
   try {
@@ -685,7 +691,7 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
       case 'PING':
         return {
           ok: true,
-          version: (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function' && chrome.runtime.getManifest()?.version) || '0.1.6'
+          version: (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function' && chrome.runtime.getManifest()?.version) || '0.1.7'
         };
 
       case 'GET_SETTINGS': {
@@ -842,7 +848,7 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
           });
         }
 
-        const migrated = migrateSettings(mergedRaw);
+        const migrated = await migrateSettingsWithModels(mergedRaw);
         if (migrated.providerConcurrency) {
           updateProviderConcurrency(migrated.providerConcurrency);
         }
@@ -1192,7 +1198,7 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
           clearPendingL2Writes,
           activeBatchControllers,
           tabQueues,
-          migrateSettings,
+          migrateSettings: migrateSettingsWithModels,
           notifyAllWidgetStateChanged
         });
       }
@@ -1208,7 +1214,7 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
           serializeSettingsWrite,
           ensureStorageAccess,
           getStoredSettings,
-          migrateSettings,
+          migrateSettings: migrateSettingsWithModels,
           notifyAllWidgetStateChanged
         });
       }

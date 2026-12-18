@@ -306,6 +306,30 @@ test('reasoning-core: adapter HTTP 400 strips temperature then reasoning_effort,
   }
 });
 
+test('reasoning-core: adapter listModels preserves API reasoning metadata and leaves plain models unchanged', async () => {
+  const router = createOpenAICompatibleAdapter({
+    baseURL: 'https://router.example.com/v1',
+    apiKey: 'test-key',
+    model: 'gpt-x',
+    fetchImpl: async () => new Response(JSON.stringify({
+      object: 'list',
+      data: [
+        { id: 'opencode-go/glm-5.3-flash', capabilities: { reasoning: { supported: true, effort: ['low', 'high', 'max'] } } },
+        { id: '9router/cx/gpt-5.6-luna', thinking_levels: ['none', 'low', 'high'] },
+        { id: 'plain-model' }
+      ]
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+    ...fastOptions
+  });
+  const res = await router.listModels();
+  assert.equal(res.error, undefined);
+  assert.deepEqual(res.models, [
+    { id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] },
+    { id: '9router/cx/gpt-5.6-luna', reasoningEfforts: ['none', 'low', 'high'] },
+    { id: 'plain-model' }
+  ]);
+});
+
 test('reasoning-core: adapter recovers after HTTP 400 strips optional params (mock fetch)', async () => {
   const bodies = [];
   let callCount = 0;

@@ -506,10 +506,10 @@ test('P1-10 & P1-11 & P2-12 & P2-14: empty baseURL -> MISSING_CONFIG, stale reva
     assert.equal(consentDisableRes.error, undefined);
     assert.equal(consentDisableRes.dataConsentAccepted, false);
 
-    // 7. PING returns dynamic manifest version (fallback 0.1.6)
+    // 7. PING returns dynamic manifest version (fallback 0.1.7)
     const pingRes = await sw.dispatchMessage({ action: 'PING' });
     assert.equal(pingRes.ok, true);
-    assert.equal(pingRes.version, '0.1.6');
+    assert.equal(pingRes.version, '0.1.7');
   } finally {
     globalThis.chrome = savedChrome;
   }

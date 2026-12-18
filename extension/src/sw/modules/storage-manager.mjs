@@ -1,6 +1,8 @@
 // WebMCP Translator Kit — Background Module: Storage Access & Settings
 // Encapsulates TRUSTED_CONTEXTS storage initialization, settings migration, and entity getters.
 
+import { readCachedDiscoveredModels } from './models-discovery.mjs';
+
 export function createStorageManager({
   SETTINGS_VERSION,
   migrateSettings,
@@ -95,7 +97,8 @@ export function createStorageManager({
     await ensureStorageAccess();
     const res = await chrome.storage.local.get(['settings']);
     const raw = res.settings;
-    const migrated = migrateSettings(raw);
+    const rawBaseURL = raw && typeof raw === 'object' ? (raw.baseURL || '') : '';
+    const migrated = migrateSettings(raw, { discoveredModels: await readCachedDiscoveredModels(rawBaseURL) });
     if (migrated.providerConcurrency) {
       updateProviderConcurrency(migrated.providerConcurrency);
     }
@@ -103,7 +106,8 @@ export function createStorageManager({
       return serializeSettingsWrite(async () => {
         await ensureStorageAccess();
         const latestRaw = (await chrome.storage.local.get(['settings'])).settings;
-        const latestMigrated = migrateSettings(latestRaw);
+        const latestBaseURL = latestRaw && typeof latestRaw === 'object' ? (latestRaw.baseURL || '') : '';
+        const latestMigrated = migrateSettings(latestRaw, { discoveredModels: await readCachedDiscoveredModels(latestBaseURL) });
         if (latestMigrated.providerConcurrency) {
           updateProviderConcurrency(latestMigrated.providerConcurrency);
         }

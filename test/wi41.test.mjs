@@ -93,7 +93,7 @@ test('WI-41: Export config button exists in Connect subpanel and menu dropdown',
 test('Settings: JSON import control is available beside export and uses the existing settings/key APIs', () => {
   assert.ok(popupHtml.includes('id="btn-import-config-connect"'), 'Connect settings must include an import button');
   assert.ok(popupHtml.includes('id="input-import-config-connect" accept="application/json,.json"'), 'Import control must select JSON files');
-  assert.ok(popupJs.includes('parseImportConfig(await file.text())'), 'Import must parse and validate the selected JSON file');
+  assert.ok(popupJs.includes('parseImportConfig(await file.text(), { discoveredModels })'), 'Import must parse and validate the selected JSON file');
   assert.ok(popupJs.includes("action: 'SAVE_SETTINGS',") && popupJs.includes('settings: imported.settings'), 'Settings must use SAVE_SETTINGS');
   assert.ok(popupJs.includes("action: 'SET_KEY', key: imported.apiKey"), 'Primary credentials must use SET_KEY');
   assert.ok(popupJs.includes("action: 'SET_FALLBACK_KEY', id, key"), 'Fallback credentials must use SET_FALLBACK_KEY');

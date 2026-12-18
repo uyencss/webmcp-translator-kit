@@ -6,6 +6,7 @@ import { RATE_LIMIT_BOUNDS } from '../../settings.mjs';
 import { handleDeleteApiKey } from './config-io.mjs';
 import { handleTranslatePage, handleRestorePage } from './page-actions.mjs';
 import { renderReasoningSelect } from './reasoning-view.mjs';
+import { findModelMetadata } from '../../reasoning.mjs';
 
 export function hydrateSettingsInputs(settings, {
   SOURCE_LANGS,
@@ -23,6 +24,7 @@ export function hydrateSettingsInputs(settings, {
   keyStatusIndicator,
   inputApiKey,
   selectReasoningEffort,
+  discoveredModels = [],
   hasStoredKey,
   currentUiLocale,
   t
@@ -43,7 +45,12 @@ export function hydrateSettingsInputs(settings, {
   if (inputRateConcurrency) inputRateConcurrency.value = typeof settings.providerConcurrency === 'number' ? settings.providerConcurrency : RATE_LIMIT_BOUNDS.providerConcurrency.default;
 
   if (selectReasoningEffort) {
-    renderReasoningSelect(selectReasoningEffort, settings.model || DEFAULT_MODEL, settings.reasoningEffort || '', { currentUiLocale, t });
+    const primaryModel = settings.model || DEFAULT_MODEL;
+    renderReasoningSelect(selectReasoningEffort, primaryModel, settings.reasoningEffort || '', {
+      currentUiLocale,
+      t,
+      modelInfo: findModelMetadata(discoveredModels, primaryModel)
+    });
   }
 
   if (keyStatusIndicator) keyStatusIndicator.textContent = hasStoredKey ? t(currentUiLocale, 'conn_key_stored') : t(currentUiLocale, 'conn_key_not_stored');

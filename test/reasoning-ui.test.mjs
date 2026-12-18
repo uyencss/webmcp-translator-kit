@@ -387,6 +387,59 @@ test('reasoning-ui: syncReasoningSelectsInDom restores saved effort after browsi
   }
 });
 
+test('reasoning-ui: renderReasoningSelect uses dynamic API metadata and default label', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const selectEl = doc.createElement('select');
+    const modelInfo = { id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] };
+    assert.equal(renderReasoningSelect(selectEl, 'opencode-go/glm-5.3-flash', 'max', { currentUiLocale: 'en', t, modelInfo }), 'max');
+    assert.deepEqual(optionValues(selectEl), ['', 'low', 'high', 'max']);
+    assert.equal(selectEl.options[0].textContent, 'Model default');
+    assert.equal(renderReasoningSelect(selectEl, 'opencode-go/glm-5.3-flash', 'medium', { currentUiLocale: 'en', t, modelInfo }), '');
+
+    const withDefault = { id: 'gemini-4-hydrogen', reasoningEfforts: ['low', 'medium', 'high', 'xhigh'], reasoningDefault: 'high' };
+    renderReasoningSelect(selectEl, 'gemini-4-hydrogen', '', { currentUiLocale: 'en', t, modelInfo: withDefault });
+    assert.equal(selectEl.options[0].textContent, 'Model default (high)');
+
+    const unsupported = { id: 'decision', reasoningSupported: false };
+    renderReasoningSelect(selectEl, 'decision', 'high', { currentUiLocale: 'en', t, modelInfo: unsupported });
+    assert.equal(selectEl.value, '');
+    assert.equal(selectEl.disabled, true);
+    assert.deepEqual(optionValues(selectEl), ['']);
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('reasoning-ui: syncReasoningSelectsInDom restores dynamically discovered effort metadata', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const selectReasoningEffort = doc.createElement('select');
+    const selectModel = { value: 'opencode-go/glm-5.3-flash' };
+    const savedSettings = { model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'max' };
+    const discoveredModels = [{ id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] }];
+
+    // Static fallback first (no metadata): max is unsupported -> resets to ''.
+    syncReasoningSelectsInDom({
+      selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL: 'ag/gemini-3.1-pro-low', doc,
+      currentUiLocale: 'en', t, discoveredModels: []
+    });
+    assert.equal(selectReasoningEffort.value, '');
+
+    // Dynamic metadata arrives later: saved max is restored and offered.
+    syncReasoningSelectsInDom({
+      selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL: 'ag/gemini-3.1-pro-low', doc,
+      currentUiLocale: 'en', t, discoveredModels
+    });
+    assert.deepEqual(optionValues(selectReasoningEffort), ['', 'low', 'high', 'max']);
+    assert.equal(selectReasoningEffort.value, 'max');
+  } finally {
+    restoreDocument();
+  }
+});
+
 test('reasoning-ui: fallbacksChangedForPatch ignores equivalent fallback shapes', () => {
   assert.equal(
     fallbacksChangedForPatch(

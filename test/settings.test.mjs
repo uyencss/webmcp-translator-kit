@@ -1054,6 +1054,33 @@ test('settings v10: migrateSettings normalizes reasoningEffort against the prima
   assert.deepEqual(lockedFb.fallbacks, [{ id: 'fb1', model: 'ag/gemini-4-hydrogen-low' }]);
 });
 
+test('settings v10: migrateSettings/export/import honor dynamically discovered model metadata', () => {
+  const discoveredModels = [
+    { id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] },
+    { id: 'opencode-go/deepseek-v4-pro', reasoningEfforts: ['low', 'high', 'max'] }
+  ];
+  // Without metadata the static generic table rejects max.
+  assert.equal(migrateSettings({ model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'max' }).reasoningEffort, '');
+  // With API metadata max is preserved for primary + fallback.
+  const migrated = migrateSettings({
+    model: 'opencode-go/glm-5.3-flash',
+    reasoningEffort: 'max',
+    fallbacks: [{ id: 'fb1', model: 'opencode-go/deepseek-v4-pro', reasoningEffort: 'max' }]
+  }, { discoveredModels });
+  assert.equal(migrated.reasoningEffort, 'max');
+  assert.equal(migrated.fallbacks[0].reasoningEffort, 'max');
+
+  const exported = buildExportConfig({
+    settings: migrated,
+    discoveredModels,
+    exportedAt: '2026-12-18T00:00:00.000Z'
+  });
+  assert.equal(exported.reasoningEffort, 'max');
+  const imported = parseImportConfig(JSON.stringify(exported), { discoveredModels });
+  assert.equal(imported.settings.reasoningEffort, 'max');
+  assert.equal(imported.settings.fallbacks[0].reasoningEffort, 'max');
+});
+
 test('settings v10: migrateSettings keeps fallback reasoningEffort only when valid for the fallback model', () => {
   const migrated = migrateSettings({
     model: 'gpt-4o',

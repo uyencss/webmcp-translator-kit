@@ -11,7 +11,7 @@
 
 import { createIncrementalResultsParser } from '../sse-json.mjs';
 import { isSecureOrLoopbackBaseURL } from '../consent.mjs';
-import { normalizeReasoningEffort, reasoningEffortPayload } from '../reasoning.mjs';
+import { normalizeReasoningEffort, reasoningEffortPayload, extractReasoningMetadataFromModel } from '../reasoning.mjs';
 
 
 function normalizeBaseURL(url) {
@@ -428,7 +428,10 @@ export function createOpenAICompatibleAdapter(config = {}) {
 
       const models = rawModels
         .filter((m) => m && typeof m.id === 'string' && m.id.length > 0)
-        .map((m) => ({ id: m.id }));
+        .map((m) => {
+          const reasoningMeta = extractReasoningMetadataFromModel(m);
+          return { id: m.id, ...(reasoningMeta || {}) };
+        });
 
       if (models.length === 0) {
         return createTypedError('INVALID_SCHEMA', 'No valid model objects returned', false, {

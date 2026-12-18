@@ -2,6 +2,7 @@
 // Renders per-model reasoning_effort options into a <select> element.
 
 import {
+  findModelMetadata,
   getReasoningEffortOptions,
   normalizeReasoningEffortForModel
 } from '../../reasoning.mjs';
@@ -20,15 +21,16 @@ function createOptionElement() {
  * is persisted or sent as reasoning_effort. Other models get a leading
  * "model default" ('') option plus their supported efforts.
  */
-export function renderReasoningSelect(selectEl, model, selectedEffort, { currentUiLocale = 'vi', t } = {}) {
+export function renderReasoningSelect(selectEl, model, selectedEffort, { currentUiLocale = 'vi', t, modelInfo = null } = {}) {
   if (!selectEl) return '';
-  const { locked, efforts } = getReasoningEffortOptions(model);
+  const { locked, efforts, defaultEffort } = getReasoningEffortOptions(model, modelInfo);
   selectEl.innerHTML = '';
 
   const defaultLabel = t ? t(currentUiLocale, 'conn_reasoning_default') : 'Model default';
+  const annotatedDefault = locked ? (efforts[0] || '') : (defaultEffort || '');
   const defaultOpt = createOptionElement();
   defaultOpt.value = '';
-  defaultOpt.textContent = locked && efforts[0] ? `${defaultLabel} (${efforts[0]})` : defaultLabel;
+  defaultOpt.textContent = annotatedDefault ? `${defaultLabel} (${annotatedDefault})` : defaultLabel;
   selectEl.appendChild(defaultOpt);
 
   if (!locked) {
@@ -40,7 +42,7 @@ export function renderReasoningSelect(selectEl, model, selectedEffort, { current
     }
   }
 
-  selectEl.value = locked ? '' : normalizeReasoningEffortForModel(selectedEffort, model);
+  selectEl.value = locked ? '' : normalizeReasoningEffortForModel(selectedEffort, model, modelInfo);
   selectEl.disabled = locked;
   return selectEl.value;
 }
@@ -49,20 +51,22 @@ export function renderReasoningSelect(selectEl, model, selectedEffort, { current
  * Reads the normalized reasoning effort from a select element, falling
  * back to `fallbackValue` when the select is missing or has no options.
  */
-export function getReasoningSelectValue(selectEl, fallbackValue, model) {
+export function getReasoningSelectValue(selectEl, fallbackValue, model, modelInfo = null) {
   const hasOptions = Boolean(selectEl && selectEl.options && selectEl.options.length > 0);
   const raw = hasOptions ? selectEl.value : fallbackValue;
-  return normalizeReasoningEffortForModel(raw, model);
+  return normalizeReasoningEffortForModel(raw, model, modelInfo);
 }
 
 /**
  * Computes the primary reasoning patch value and whether it changed from the
  * persisted baseline (so stale popups don't overwrite newer edits).
  */
-export function resolvePrimaryReasoningPatch({ selectReasoningEffort, effectiveModel, savedSettings = {} }) {
+export function resolvePrimaryReasoningPatch({ selectReasoningEffort, effectiveModel, savedSettings = {}, discoveredModels = [] }) {
+  const modelInfo = findModelMetadata(discoveredModels, effectiveModel);
   const effort = normalizeReasoningEffortForModel(
     selectReasoningEffort ? selectReasoningEffort.value : (savedSettings.reasoningEffort || ''),
-    effectiveModel
+    effectiveModel,
+    modelInfo
   );
   return { effort, changed: effort !== (savedSettings.reasoningEffort || '') };
 }
@@ -77,28 +81,39 @@ export function syncReasoningSelectsInDom({
   savedSettings = {},
   DEFAULT_MODEL = '',
   fallbacks = [],
+  discoveredModels = [],
   doc = (typeof document !== 'undefined' ? document : null),
   currentUiLocale = 'vi',
   t
 } = {}) {
   if (selectReasoningEffort) {
     const primaryModel = (selectModel && selectModel.value) || savedSettings.model || DEFAULT_MODEL;
+    const modelInfo = findModelMetadata(discoveredModels, primaryModel);
     const prevModel = selectReasoningEffort.dataset ? (selectReasoningEffort.dataset.model || '') : '';
     const hadOptions = selectReasoningEffort.options && selectReasoningEffort.options.length > 0;
     const curEffort = hadOptions ? selectReasoningEffort.value : '';
-    const candidate = (hadOptions && prevModel === primaryModel)
-      ? curEffort
-      : (primaryModel === savedSettings.model ? (savedSettings.reasoningEffort || '') : curEffort);
-    renderReasoningSelect(selectReasoningEffort, primaryModel, candidate, { currentUiLocale, t });
+    const savedEffort = primaryModel === savedSettings.model ? (savedSettings.reasoningEffort || '') : '';
+    const sameModel = hadOptions && prevModel === primaryModel;
+    const candidate = sameModel
+      ? (curEffort || savedEffort)
+      : (savedEffort || curEffort);
+    renderReasoningSelect(selectReasoningEffort, primaryModel, candidate, { currentUiLocale, t, modelInfo });
     if (selectReasoningEffort.dataset) selectReasoningEffort.dataset.model = primaryModel;
   }
   fallbacks.forEach((fb, idx) => {
     const el = doc ? doc.getElementById(`select-fallback-reasoning-${idx}`) : null;
     if (!el) return;
+    const modelInfo = findModelMetadata(discoveredModels, fb.model);
     const prevModel = el.dataset ? (el.dataset.model || '') : '';
     const cur = el.options && el.options.length > 0 ? el.value : (fb.reasoningEffort || '');
-    const candidate = (prevModel === fb.model) ? cur : ((fb._reasoningByModel && fb._reasoningByModel[fb.model]) || cur);
-    fb.reasoningEffort = renderReasoningSelect(el, fb.model, candidate, { currentUiLocale, t }) || '';
+    const savedFb = (Array.isArray(savedSettings.fallbacks) ? savedSettings.fallbacks : [])
+      .find((f) => f && f.id === fb.id);
+    const savedEffort = savedFb && savedFb.model === fb.model ? (savedFb.reasoningEffort || '') : '';
+    const sameModel = prevModel === fb.model;
+    const candidate = sameModel
+      ? (cur || (fb._reasoningByModel && fb._reasoningByModel[fb.model]) || savedEffort)
+      : ((fb._reasoningByModel && fb._reasoningByModel[fb.model]) || cur);
+    fb.reasoningEffort = renderReasoningSelect(el, fb.model, candidate, { currentUiLocale, t, modelInfo }) || '';
     if (el.dataset) el.dataset.model = fb.model;
   });
 }
