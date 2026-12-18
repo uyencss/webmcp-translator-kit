@@ -4,6 +4,7 @@
 import { createOpenAICompatibleAdapter } from './adapter/openai-compatible.mjs';
 import { createStorageManager } from './sw/modules/storage-manager.mjs';
 import { createBatchEngine } from './sw/modules/batch-engine.mjs';
+import { applyFavoriteTogglePatch } from './sw/modules/favorite-settings.mjs';
 import {
   getEffectivePolicy,
   normalizeOrigin,
@@ -691,7 +692,7 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
       case 'PING':
         return {
           ok: true,
-          version: (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function' && chrome.runtime.getManifest()?.version) || '0.1.7'
+          version: (typeof chrome !== 'undefined' && chrome.runtime && typeof chrome.runtime.getManifest === 'function' && chrome.runtime.getManifest()?.version) || '0.1.8'
         };
 
       case 'GET_SETTINGS': {
@@ -802,43 +803,9 @@ async function handleRuntimeMessage(message, sender = { frameId: 0 }) {
 
         let favoriteToggleResult = null;
         if (favoriteToggle !== undefined) {
-          const scopeKey = normalizeBaseURLKey(favoriteToggle && favoriteToggle.scopeKey);
-          const model = (favoriteToggle && typeof favoriteToggle.model === 'string') ? favoriteToggle.model.trim() : '';
-          const wantFavorite = favoriteToggle ? favoriteToggle.favorite : undefined;
-          const toggleSchemaErrors = [];
-          if (!scopeKey) toggleSchemaErrors.push('favoriteToggle.scopeKey must be a valid Base URL');
-          if (!model) toggleSchemaErrors.push('favoriteToggle.model must be a non-empty string');
-          if (typeof wantFavorite !== 'boolean') toggleSchemaErrors.push('favoriteToggle.favorite must be a boolean');
-          if (toggleSchemaErrors.length > 0) {
-            return createTypedError('INVALID_SCHEMA', 'favoriteToggle requires a valid Base URL scope, model, and favorite (true|false)', false, {
-              schemaErrors: toggleSchemaErrors
-            });
-          }
-          const map = (mergedRaw.favoriteModelsByBaseURL && typeof mergedRaw.favoriteModelsByBaseURL === 'object' && !Array.isArray(mergedRaw.favoriteModelsByBaseURL))
-            ? mergedRaw.favoriteModelsByBaseURL
-            : {};
-          const bucket = Array.isArray(map[scopeKey]) ? map[scopeKey] : [];
-          let favorites;
-          if (wantFavorite) {
-            if (bucket.includes(model)) {
-              favorites = [...bucket];
-            } else {
-              if (bucket.length >= 50) {
-                return createTypedError('CAP_EXCEEDED', 'Danh sách yêu thích đã đạt tối đa 50 model cho provider này', false, {
-                  capType: 'items',
-                  limit: 50,
-                  actual: bucket.length + 1,
-                  model
-                });
-              }
-              favorites = [...bucket, model];
-            }
-          } else {
-            favorites = bucket.filter((item) => item !== model);
-          }
-          mergedRaw.favoriteModelsByBaseURL = { ...map, [scopeKey]: favorites };
-          if (normalizeBaseURLKey(mergedRaw.baseURL) === scopeKey) mergedRaw.favoriteModels = favorites;
-          favoriteToggleResult = { scopeKey, favorites };
+          const favRes = applyFavoriteTogglePatch({ mergedRaw, favoriteToggle, normalizeBaseURLKey, createTypedError });
+          if (favRes.error) return favRes.error;
+          favoriteToggleResult = favRes.result;
         }
 
         const validation = validateSettings(mergedRaw);

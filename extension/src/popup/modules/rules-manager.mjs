@@ -1,6 +1,9 @@
 // WebMCP Translator Kit — Popup Module: Rules Manager
 // Encapsulates per-site automation rules rendering and site card creation
 
+import { renderReasoningSelect } from './reasoning-view.mjs';
+import { findModelMetadata, normalizeReasoningEffortForModel } from '../../reasoning.mjs';
+
 export function createAutoSiteCard({
   site,
   idx,
@@ -11,6 +14,9 @@ export function createAutoSiteCard({
   getLanguageLabel,
   populateSelect,
   primaryFavorites,
+  primaryModel = 'ag/gemini-3.1-pro-low',
+  discoveredModels = [],
+  getFavoriteReasoning,
   t,
   onEnable,
   onModeChange,
@@ -18,7 +24,8 @@ export function createAutoSiteCard({
   onDelete,
   onSourceLangChange,
   onTargetLangChange,
-  onModelChange
+  onModelChange,
+  onReasoningChange
 }) {
   const card = document.createElement('div');
   card.className = 'auto-site-card';
@@ -170,18 +177,69 @@ export function createAutoSiteCard({
     modelSelect.appendChild(opt);
     modelSelect.value = site.model;
   }
+  // Per-site reasoning level: inherits global when model inherits, or follows
+  // favorite/model defaults and model-specific efforts when overridden.
+  const reasoningSelect = document.createElement('select');
+  reasoningSelect.className = 'select-mini auto-site-reasoning';
+  reasoningSelect.id = `select-site-reasoning-${idx}`;
+  reasoningSelect.setAttribute('aria-label', t(currentUiLocale, 'site_reasoning_aria', { origin: site.origin }));
+  reasoningSelect.title = t(currentUiLocale, 'site_reasoning_title');
+
+  const effectiveSiteModel = () => site.model || primaryModel || 'ag/gemini-3.1-pro-low';
+  const renderSiteReasoning = (selectedEffort) => {
+    const model = effectiveSiteModel();
+    const modelInfo = findModelMetadata(discoveredModels, model);
+    const defaultLabel = site.model
+      ? t(currentUiLocale, 'conn_reasoning_default')
+      : t(currentUiLocale, 'site_reasoning_inherit');
+    const value = renderReasoningSelect(
+      reasoningSelect,
+      model,
+      selectedEffort !== undefined ? selectedEffort : (site.reasoningEffort || ''),
+      { currentUiLocale, t, modelInfo, defaultLabel }
+    );
+    site.reasoningEffort = value || null;
+    return value;
+  };
+  renderSiteReasoning();
+  reasoningSelect.addEventListener('change', () => {
+    site.reasoningEffort = reasoningSelect.value || null;
+    if (typeof onReasoningChange === 'function') onReasoningChange(site, reasoningSelect.value);
+  });
+
   modelSelect.addEventListener('change', () => {
+    const prevEffort = site.reasoningEffort || '';
     site.model = modelSelect.value || null;
+    if (!site.model) {
+      renderSiteReasoning('');
+    } else {
+      const modelInfo = findModelMetadata(discoveredModels, site.model);
+      const favRaw = typeof getFavoriteReasoning === 'function' ? getFavoriteReasoning(site.model, '') : '';
+      const favEffort = favRaw ? normalizeReasoningEffortForModel(favRaw, site.model, modelInfo) : '';
+      const prevValid = prevEffort ? normalizeReasoningEffortForModel(prevEffort, site.model, modelInfo) : '';
+      renderSiteReasoning(favEffort || prevValid || '');
+    }
     if (typeof onModelChange === 'function') onModelChange(site, modelSelect.value);
   });
+
+  const modelRow = document.createElement('div');
+  modelRow.className = 'auto-site-row-model';
+  const modelIcon = document.createElement('span');
+  modelIcon.className = 'field-icon field-icon-xs';
+  modelIcon.title = t(currentUiLocale, 'conn_model_label');
+  modelIcon.setAttribute('aria-hidden', 'true');
+  modelIcon.innerHTML = '<svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10v10h-10z"/><path d="M9 2v3"/><path d="M15 2v3"/><path d="M9 19v3"/><path d="M15 19v3"/><path d="M2 9h3"/><path d="M2 15h3"/><path d="M19 9h3"/><path d="M19 15h3"/></svg>';
+  modelRow.appendChild(modelIcon);
+  modelRow.appendChild(modelSelect);
+  modelRow.appendChild(reasoningSelect);
 
   subRow.appendChild(langIcon);
   subRow.appendChild(srcSelect);
   subRow.appendChild(arrowSpan);
   subRow.appendChild(tgtSelect);
-  subRow.appendChild(modelSelect);
 
   card.appendChild(mainRow);
+  card.appendChild(modelRow);
   card.appendChild(subRow);
 
   return card;
@@ -197,6 +255,9 @@ export function renderAutoSitesList({
   getLanguageLabel,
   populateSelect,
   primaryFavorites,
+  primaryModel,
+  discoveredModels,
+  getFavoriteReasoning,
   t,
   refreshSiteDots,
   callbacks = {}
@@ -227,6 +288,9 @@ export function renderAutoSitesList({
       getLanguageLabel,
       populateSelect,
       primaryFavorites,
+      primaryModel,
+      discoveredModels,
+      getFavoriteReasoning,
       t,
       onEnable: callbacks.onEnable,
       onModeChange: callbacks.onModeChange,
@@ -234,7 +298,8 @@ export function renderAutoSitesList({
       onDelete: callbacks.onDelete,
       onSourceLangChange: callbacks.onSourceLangChange,
       onTargetLangChange: callbacks.onTargetLangChange,
-      onModelChange: callbacks.onModelChange
+      onModelChange: callbacks.onModelChange,
+      onReasoningChange: callbacks.onReasoningChange
     });
 
     container.appendChild(card);

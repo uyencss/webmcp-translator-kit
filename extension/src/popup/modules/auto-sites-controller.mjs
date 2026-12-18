@@ -358,7 +358,8 @@ export function createAutoSiteCallbacks({
     },
     onSourceLangChange: () => markDirty(),
     onTargetLangChange: () => markDirty(),
-    onModelChange: () => markDirty()
+    onModelChange: () => markDirty(),
+    onReasoningChange: () => markDirty()
   };
 }
 
@@ -401,6 +402,8 @@ export function createAutoSitePanelController({
     renderAutoSitesList({
       container: autoSitesList, autoTranslateSites: st.autoTranslateSites, currentUiLocale: st.currentUiLocale,
       SVG_ICONS, SOURCE_LANGS, TARGET_LANGS, getLanguageLabel, populateSelect, primaryFavorites,
+      primaryModel: st.primaryModel, discoveredModels: st.discoveredModels,
+      getFavoriteReasoning: st.getFavoriteReasoning,
       t, refreshSiteDots: refreshDots,
       callbacks: createAutoSiteCallbacks({
         autoSitesList,

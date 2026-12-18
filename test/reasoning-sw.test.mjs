@@ -34,7 +34,7 @@ function makeChromeStub(store, permState = { granted: true }) {
     runtime: {
       id: 'test-reasoning-sw',
       lastError: null,
-      getManifest: () => ({ version: '0.1.7' }),
+      getManifest: () => ({ version: '0.1.8' }),
       onMessage: { addListener() {} },
       onInstalled: { addListener() {} },
       onStartup: { addListener() {} },
@@ -209,6 +209,107 @@ test('reasoning-sw: dynamically discovered model metadata persists and forwards 
     assert.deepEqual(calls, [{ model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'max' }]);
   } finally {
     sw._setTranslateBatchForTest(null);
+    restore();
+  }
+});
+
+test('reasoning-sw: per-site autoTranslateSites reasoningEffort overrides primary effort for that origin', async () => {
+  const store = {
+    local: {
+      settings: baseSettings({
+        model: 'opencode-go/deepseek-v4.1-flash',
+        reasoningEffort: 'high',
+        fallbacks: [],
+        autoTranslateSites: [
+          { origin: ORIGIN, mode: 'inherit', autoStart: true, reasoningEffort: 'max' },
+          { origin: 'https://other.example', mode: 'inherit', autoStart: true }
+        ]
+      }),
+      sites: { [ORIGIN]: { createdAt: 1 } },
+      api_key: 'sk-test'
+    },
+    session: {}
+  };
+  const { sw, restore } = await loadSwWith(store);
+  try {
+    const calls = [];
+    sw._setTranslateBatchForTest(async (input) => {
+      calls.push({ model: input.model, reasoningEffort: input.reasoningEffort });
+      return { results: input.items.map((it) => ({ id: it.id, revision: it.revision, text: 'vi:ok' })) };
+    });
+    const res = await sw.dispatchMessage({
+      action: 'TRANSLATE_BATCH',
+      epoch: 1,
+      payload: {
+        items: [{ id: 'i1', text: 'Hello', revision: 0 }],
+        sourceLanguage: 'en',
+        targetLanguage: 'vi',
+        model: 'opencode-go/deepseek-v4.1-flash'
+      }
+    }, CONTENT_SENDER);
+    assert.equal(res.error, undefined, JSON.stringify(res.error));
+    assert.deepEqual(calls, [{ model: 'opencode-go/deepseek-v4.1-flash', reasoningEffort: 'max' }]);
+    assert.equal(store.local.settings.reasoningEffort, 'high', 'global setting must remain untouched');
+  } finally {
+    sw._setTranslateBatchForTest(null);
+    restore();
+  }
+});
+
+test('reasoning-sw: favoriteToggle persists per-favorite reasoning presets and cleans them up', async () => {
+  const store = {
+    local: {
+      settings: baseSettings({ fallbacks: [], favoriteModels: [], favoriteModelsByBaseURL: {} }),
+      sites: { [ORIGIN]: { createdAt: 1 } },
+      api_key: 'sk-test'
+    },
+    session: {}
+  };
+  const { sw, restore } = await loadSwWith(store);
+  try {
+    const add = await sw.dispatchMessage({
+      action: 'SAVE_SETTINGS',
+      settings: { favoriteToggle: { scopeKey: BASE_URL, model: 'opencode-go/deepseek-v4.1-flash', favorite: true, reasoningEffort: 'max' } }
+    }, POPUP_SENDER);
+    assert.equal(add.error, undefined, JSON.stringify(add.error));
+    assert.equal(add.favoriteToggle.reasoningEfforts['opencode-go/deepseek-v4.1-flash'], 'max');
+    assert.equal(store.local.settings.favoriteReasoningByBaseURL[BASE_URL]['opencode-go/deepseek-v4.1-flash'], 'max');
+
+    const update = await sw.dispatchMessage({
+      action: 'SAVE_SETTINGS',
+      settings: { favoriteToggle: { scopeKey: BASE_URL, model: 'opencode-go/deepseek-v4.1-flash', favorite: true, reasoningEffort: 'low' } }
+    }, POPUP_SENDER);
+    assert.equal(update.error, undefined);
+    assert.equal(store.local.settings.favoriteReasoningByBaseURL[BASE_URL]['opencode-go/deepseek-v4.1-flash'], 'low');
+
+    const bad = await sw.dispatchMessage({
+      action: 'SAVE_SETTINGS',
+      settings: { favoriteToggle: { scopeKey: BASE_URL, model: 'opencode-go/deepseek-v4.1-flash', favorite: true, reasoningEffort: 'ultra' } }
+    }, POPUP_SENDER);
+    assert.ok(bad && bad.error, 'invalid preset must be rejected');
+    assert.equal(bad.error.code, 'INVALID_SCHEMA');
+    assert.ok(bad.error.details.schemaErrors.some((e) => e.includes('favoriteToggle.reasoningEffort')));
+
+    const clear = await sw.dispatchMessage({
+      action: 'SAVE_SETTINGS',
+      settings: { favoriteToggle: { scopeKey: BASE_URL, model: 'opencode-go/deepseek-v4.1-flash', favorite: true, reasoningEffort: '' } }
+    }, POPUP_SENDER);
+    assert.equal(clear.error, undefined);
+    assert.equal('opencode-go/deepseek-v4.1-flash' in (store.local.settings.favoriteReasoningByBaseURL[BASE_URL] || {}), false);
+
+    await sw.dispatchMessage({
+      action: 'SAVE_SETTINGS',
+      settings: { favoriteToggle: { scopeKey: BASE_URL, model: 'opencode-go/deepseek-v4.1-flash', favorite: true, reasoningEffort: 'high' } }
+    }, POPUP_SENDER);
+    const remove = await sw.dispatchMessage({
+      action: 'SAVE_SETTINGS',
+      settings: { favoriteToggle: { scopeKey: BASE_URL, model: 'opencode-go/deepseek-v4.1-flash', favorite: false } }
+    }, POPUP_SENDER);
+    assert.equal(remove.error, undefined);
+    assert.deepEqual(remove.favoriteToggle.favorites, []);
+    assert.deepEqual(remove.favoriteToggle.reasoningEfforts, {});
+    assert.deepEqual(store.local.settings.favoriteReasoningByBaseURL, {});
+  } finally {
     restore();
   }
 });

@@ -1211,7 +1211,7 @@ select optgroup {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 220px;
+  max-height: 280px;
   overflow-y: auto;
   padding: 2px 0;
 }
@@ -1252,6 +1252,13 @@ select optgroup {
   gap: 6px;
 }
 
+.auto-site-row-model {
+  display: flex; align-items: center;
+  gap: 6px; min-width: 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.04); padding-top: 4px;
+}
+.auto-site-row-model .auto-site-model { flex: 1 1 auto; min-width: 0; }
+.auto-site-row-model .auto-site-reasoning { flex: 0 1 96px; min-width: 74px; }
 .auto-site-row-sub {
   display: flex;
   align-items: center;
@@ -2102,6 +2109,8 @@ select optgroup {
   color: var(--text-primary);
 }
 
+.favorite-reasoning-select { flex: 0 1 92px; min-width: 72px; }
+
 .favorite-delete-btn {
   flex-shrink: 0;
   padding: 2px;
@@ -2898,6 +2907,7 @@ select optgroup {
 [data-theme="light"] .auto-site-row-sub {
   border-top-color: var(--border-hairline);
 }
+[data-theme="light"] .auto-site-row-model { border-top-color: var(--border-hairline); }
 
 [data-theme="light"] .modal-body .primary-connect-card,
 [data-theme="light"] .modal-body .fallbacks-card {

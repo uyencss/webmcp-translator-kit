@@ -9,9 +9,12 @@ import {
   renderReasoningSelect,
   getReasoningSelectValue,
   resolvePrimaryReasoningPatch,
-  syncReasoningSelectsInDom
+  syncReasoningSelectsInDom,
+  pickFavoriteReasoningOption
 } from '../extension/src/popup/modules/reasoning-view.mjs';
 import { createFallbackRow } from '../extension/src/popup/modules/fallback-rows.mjs';
+import { createAutoSiteCard } from '../extension/src/popup/modules/rules-manager.mjs';
+import { renderFavoritesView } from '../extension/src/popup/modules/favorites-view.mjs';
 import { collectCleanFallbacks, fallbacksChangedForPatch } from '../extension/src/popup/modules/state.mjs';
 import { t, MESSAGES, SUPPORTED_UI_LOCALES } from '../extension/src/i18n.mjs';
 
@@ -440,6 +443,158 @@ test('reasoning-ui: syncReasoningSelectsInDom restores dynamically discovered ef
   }
 });
 
+test('reasoning-ui: pickFavoriteReasoningOption applies valid favorite presets only', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const selectEl = doc.createElement('select');
+    const discovered = [{ id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] }];
+    renderReasoningSelect(selectEl, 'opencode-go/glm-5.3-flash', '', { currentUiLocale: 'en', t, modelInfo: discovered[0] });
+    assert.equal(pickFavoriteReasoningOption(selectEl, 'opencode-go/glm-5.3-flash', 'max', discovered), 'max');
+    assert.equal(selectEl.value, 'max');
+    assert.equal(pickFavoriteReasoningOption(selectEl, 'opencode-go/glm-5.3-flash', 'minimal', discovered), '');
+    assert.equal(selectEl.value, 'max');
+    assert.equal(pickFavoriteReasoningOption(selectEl, 'opencode-go/glm-5.3-flash', 'max', []), '');
+    assert.equal(selectEl.value, 'max');
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('reasoning-ui: auto-site card exposes reasoning select with inheritance, dynamic options, and favorite presets', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const discoveredModels = [
+      { id: 'opencode-go/deepseek-v4.1-flash', reasoningEfforts: ['low', 'high', 'max'] },
+      { id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] }
+    ];
+    const site = {
+      origin: 'https://site.example', mode: 'inherit', autoStart: true,
+      sourceLanguage: null, targetLanguage: null, model: null
+    };
+    const modelChanges = [];
+    const reasoningChanges = [];
+    const populateSelect = (sel, selectedVal, opts = {}) => {
+      sel.innerHTML = '';
+      for (const id of ['', 'opencode-go/glm-5.3-flash', 'opencode-go/deepseek-v4.1-flash']) {
+        const opt = doc.createElement('option');
+        opt.value = id;
+        opt.textContent = id === '' ? (opts.emptyLabel || '') : id;
+        sel.appendChild(opt);
+      }
+      sel.value = selectedVal || '';
+    };
+    const card = createAutoSiteCard({
+      site, idx: 0, currentUiLocale: 'en',
+      SVG_ICONS: { power: '', trash: '' },
+      SOURCE_LANGS: [{ code: 'auto' }], TARGET_LANGS: [{ code: 'vi' }],
+      getLanguageLabel: (l) => l.code,
+      populateSelect, primaryFavorites: () => [],
+      primaryModel: 'opencode-go/deepseek-v4.1-flash',
+      discoveredModels,
+      getFavoriteReasoning: (modelId) => (modelId === 'opencode-go/glm-5.3-flash' ? 'max' : ''),
+      t,
+      onModelChange: (s, m) => modelChanges.push(m),
+      onReasoningChange: (s, v) => reasoningChanges.push(v)
+    });
+    doc.register(card);
+
+    const modelSelect = findById(card, 'select-site-model-0');
+    const reasoningSelect = findById(card, 'select-site-reasoning-0');
+    assert.ok(modelSelect && reasoningSelect, 'auto site must render model and reasoning selects');
+    assert.deepEqual(optionValues(reasoningSelect), ['', 'low', 'high', 'max']);
+    assert.equal(reasoningSelect.options[0].textContent, 'Same as global');
+    assert.equal(reasoningSelect.value, '');
+
+    modelSelect.value = 'opencode-go/glm-5.3-flash';
+    modelSelect.dispatch('change');
+    assert.equal(site.model, 'opencode-go/glm-5.3-flash');
+    assert.equal(site.reasoningEffort, 'max', 'favorite preset applies when choosing site model');
+    assert.equal(reasoningSelect.value, 'max');
+    assert.equal(reasoningSelect.options[0].textContent, 'Model default');
+    assert.deepEqual(modelChanges, ['opencode-go/glm-5.3-flash']);
+
+    reasoningSelect.value = 'high';
+    reasoningSelect.dispatch('change');
+    assert.equal(site.reasoningEffort, 'high');
+    assert.deepEqual(reasoningChanges, ['high']);
+
+    modelSelect.value = '';
+    modelSelect.dispatch('change');
+    assert.equal(site.model, null);
+    assert.equal(site.reasoningEffort, null);
+    assert.equal(reasoningSelect.value, '');
+    assert.equal(reasoningSelect.options[0].textContent, 'Same as global');
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('reasoning-ui: favorites rows render reasoning presets and save changes atomically', async () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const favoritesList = doc.createElement('div');
+    const selectAddFavorite = doc.createElement('select');
+    const configMessageFavorites = doc.createElement('span');
+    const favoriteReasoningMap = { 'opencode-go/deepseek-v4.1-flash': 'high' };
+    const saved = [];
+    let failNext = false;
+    renderFavoritesView({
+      favoritesList,
+      favoritesCountBadge: null,
+      favoritesSectionTitle: null,
+      favoritesEmptyHint: null,
+      selectAddFavorite,
+      btnAddFavorite: null,
+      favoritesAddHint: null,
+      configMessageFavorites,
+      scopeKey: 'http://localhost:8080/v1',
+      bucket: ['opencode-go/deepseek-v4.1-flash', 'opencode-go/glm-5.3-flash'],
+      availableModels: [],
+      recommendedModels: [],
+      favoriteReasoningMap,
+      discoveredModels: [
+        { id: 'opencode-go/deepseek-v4.1-flash', reasoningEfforts: ['low', 'high', 'max'] },
+        { id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] }
+      ],
+      currentUiLocale: 'en', SVG_ICONS: { trash: '' }, t,
+      setConfigMsg: (el, msg) => { configMessageFavorites.textContent = msg; },
+      saveFavoriteToggle: async () => [],
+      saveFavoriteReasoning: async (modelId, effort) => {
+        if (failNext) throw new Error('save failed');
+        saved.push({ modelId, effort });
+      },
+      onAfterChange: () => {}
+    });
+    doc.register(favoritesList);
+    const select0 = findById(favoritesList, 'select-favorite-reasoning-0');
+    const select1 = findById(favoritesList, 'select-favorite-reasoning-1');
+    assert.ok(select0 && select1, 'favorite rows must expose reasoning selects');
+    assert.deepEqual(optionValues(select0), ['', 'low', 'high', 'max']);
+    assert.equal(select0.value, 'high');
+    assert.equal(select1.value, '');
+
+    select0.value = 'max';
+    select0.dispatch('change');
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.deepEqual(saved, [{ modelId: 'opencode-go/deepseek-v4.1-flash', effort: 'max' }]);
+    assert.equal(favoriteReasoningMap['opencode-go/deepseek-v4.1-flash'], 'max');
+
+    failNext = true;
+    select1.value = 'high';
+    select1.dispatch('change');
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(select1.value, '');
+    assert.equal(configMessageFavorites.textContent, 'save failed');
+  } finally {
+    restoreDocument();
+  }
+});
+
 test('reasoning-ui: fallbacksChangedForPatch ignores equivalent fallback shapes', () => {
   assert.equal(
     fallbacksChangedForPatch(
@@ -503,7 +658,9 @@ test('reasoning-ui: popup.js syncs reasoning selects and persists reasoningEffor
   assert.ok(popupSrc.includes('patch.reasoningEffort = reasoningPatch.effort'));
   assert.ok(popupSrc.includes('fallbacksChangedForPatch'));
   assert.ok(popupSrc.includes('onReasoningChange'));
-  assert.ok(popupSrc.includes('onReasoningEffortChange'));
+  assert.ok(popupSrc.includes('pickFavoriteReasoningOption'));
+  assert.ok(popupSrc.includes('favoriteReasoningByBaseURL'));
+  assert.ok(popupSrc.includes('renderAutoSites()'));
   // Sync runs as part of renderAllModelDropdowns so model/locale changes refresh options.
   const renderAllIdx = popupSrc.indexOf('function renderAllModelDropdowns()');
   const syncIdx = popupSrc.indexOf('syncReasoningSelectsInDom', renderAllIdx);

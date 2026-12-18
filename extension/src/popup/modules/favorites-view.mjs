@@ -1,6 +1,9 @@
 // WebMCP Translator Kit — Popup Module: Favorites Management View
 // Handles rendering favorite models list, model selection options, and add/delete actions.
 
+import { renderReasoningSelect } from './reasoning-view.mjs';
+import { findModelMetadata } from '../../reasoning.mjs';
+
 export function renderFavoritesView({
   favoritesList,
   favoritesCountBadge,
@@ -14,11 +17,14 @@ export function renderFavoritesView({
   bucket,
   availableModels,
   recommendedModels,
+  favoriteReasoningMap = {},
+  discoveredModels = [],
   currentUiLocale,
   SVG_ICONS,
   t,
   setConfigMsg,
   saveFavoriteToggle,
+  saveFavoriteReasoning,
   onAfterChange
 }) {
   if (!favoritesList) return;
@@ -118,7 +124,8 @@ export function renderFavoritesView({
     if (favoritesEmptyHint) favoritesEmptyHint.classList.remove('hidden');
   } else {
     if (favoritesEmptyHint) favoritesEmptyHint.classList.add('hidden');
-    for (const modelId of bucket) {
+    for (let idx = 0; idx < bucket.length; idx++) {
+      const modelId = bucket[idx];
       const itemRow = document.createElement('div');
       itemRow.className = 'favorite-item-row';
       itemRow.setAttribute('role', 'listitem');
@@ -128,6 +135,38 @@ export function renderFavoritesView({
       modelSpan.textContent = modelId;
       modelSpan.title = modelId;
       itemRow.appendChild(modelSpan);
+
+      // Per-favorite reasoning preference: auto-applied when this model is picked.
+      const reasoningSelect = document.createElement('select');
+      reasoningSelect.className = 'select-mini favorite-reasoning-select';
+      reasoningSelect.id = `select-favorite-reasoning-${idx}`;
+      reasoningSelect.setAttribute('aria-label', t(currentUiLocale, 'fav_reasoning_aria', { model: modelId }));
+      reasoningSelect.title = t(currentUiLocale, 'fav_reasoning_title');
+      const modelInfo = findModelMetadata(discoveredModels, modelId);
+      renderReasoningSelect(reasoningSelect, modelId, favoriteReasoningMap[modelId] || '', {
+        currentUiLocale, t, modelInfo
+      });
+      let lastSavedEffort = reasoningSelect.value;
+      reasoningSelect.addEventListener('change', async () => {
+        const nextEffort = reasoningSelect.value || '';
+        reasoningSelect.disabled = true;
+        try {
+          if (typeof saveFavoriteReasoning === 'function') {
+            await saveFavoriteReasoning(modelId, nextEffort);
+          }
+          lastSavedEffort = nextEffort;
+          if (nextEffort) favoriteReasoningMap[modelId] = nextEffort;
+          else delete favoriteReasoningMap[modelId];
+        } catch (err) {
+          reasoningSelect.value = lastSavedEffort;
+          if (setConfigMsg) {
+            setConfigMsg(configMessageFavorites, (err && err.message) || t(currentUiLocale, 'err_unknown'), true);
+          }
+        } finally {
+          reasoningSelect.disabled = false;
+        }
+      });
+      itemRow.appendChild(reasoningSelect);
 
       const deleteBtn = document.createElement('button');
       deleteBtn.type = 'button';

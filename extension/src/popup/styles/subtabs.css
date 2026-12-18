@@ -413,6 +413,8 @@
   color: var(--text-primary);
 }
 
+.favorite-reasoning-select { flex: 0 1 92px; min-width: 72px; }
+
 .favorite-delete-btn {
   flex-shrink: 0;
   padding: 2px;

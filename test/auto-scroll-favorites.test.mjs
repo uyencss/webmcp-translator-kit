@@ -20,6 +20,8 @@ const SRC = path.resolve(HERE, '..', 'extension', 'src');
 const contentSrc = fs.readFileSync(path.join(SRC, 'content.js'), 'utf8');
 const popupSrc = fs.readFileSync(path.join(SRC, 'popup.js'), 'utf8');
 const swSrc = fs.readFileSync(path.join(SRC, 'sw.js'), 'utf8');
+const favoriteSettingsSrc = fs.readFileSync(path.join(SRC, 'sw/modules/favorite-settings.mjs'), 'utf8');
+const favoriteActionsSrc = fs.readFileSync(path.join(SRC, 'popup/modules/favorite-actions.mjs'), 'utf8');
 
 // ============================================================================
 // (4) settings: per-Base-URL favorites
@@ -728,9 +730,9 @@ test('popup: stars send the displayed desired state (favorite true|false)', () =
   assert.ok(primaryBlock.includes('fav_update_error') || primaryBlock.includes('Lỗi cập nhật yêu thích:'), 'primary star must surface the limit error message');
   const fbIdx = popupSrc.indexOf('btnFallbackFav.addEventListener');
   assert.ok(fbIdx > 0, 'missing fallback star control');
-  assert.ok(swSrc.includes("return createTypedError('CAP_EXCEEDED', 'Danh sách yêu thích đã đạt tối đa 50 model cho provider này'"),
+  assert.ok((swSrc + favoriteSettingsSrc).includes("createTypedError('CAP_EXCEEDED', 'Danh sách yêu thích đã đạt tối đa 50 model cho provider này'"),
     'limit rejection must use a typed non-retryable error with a Vietnamese message');
-  assert.ok(swSrc.includes('if (wantFavorite)') && swSrc.includes('bucket.includes(model)'),
+  assert.ok(favoriteSettingsSrc.includes('if (wantFavorite)') && favoriteSettingsSrc.includes('bucket.includes(model)'),
     'worker must apply add/remove idempotently against the latest stored bucket');
 });
 
@@ -1318,11 +1320,12 @@ test('popup: fallback star sends an atomic toggle and reports failures', () => {
   const toggleIdx = popupSrc.indexOf('function saveFavoriteToggle');
   const toggleEnd = popupSrc.indexOf('\n  async function flushAutosave', toggleIdx);
   const toggleBlock = popupSrc.slice(toggleIdx, toggleEnd > toggleIdx ? toggleEnd : undefined);
-  assert.ok(toggleBlock.includes('favoriteToggle: { scopeKey, model, favorite }'), 'favorite writes must send scope+model+desired favorite, not a stale bucket snapshot');
-  const sendToggle = toggleBlock.indexOf('chrome.runtime.sendMessage');
-  const acceptToggle = toggleBlock.indexOf('const favoriteToggle = response.favoriteToggle');
+  assert.ok(favoriteActionsSrc.includes('const favoriteToggle = { scopeKey, model, favorite };'), 'favorite writes must send scope+model+desired favorite, not a stale bucket snapshot');
+  assert.ok(toggleBlock.includes('sendFavoriteToggleRequest('), 'popup must delegate atomic favorite request to the shared helper');
+  const sendToggle = favoriteActionsSrc.indexOf('chrome.runtime.sendMessage');
+  const acceptToggle = favoriteActionsSrc.indexOf('const result = response.favoriteToggle');
   assert.ok(sendToggle >= 0 && acceptToggle > sendToggle, 'popup must apply the service worker\'s serialized canonical favorite result');
-  assert.ok(swSrc.includes('favoriteToggle.favorite') && swSrc.includes('favoriteToggle.scopeKey') && swSrc.includes('favoriteToggle.model'),
+  assert.ok(favoriteSettingsSrc.includes('favoriteToggle.favorite') && favoriteSettingsSrc.includes('favoriteToggle.scopeKey') && favoriteSettingsSrc.includes('favoriteToggle.model'),
     'service worker must apply the desired state against the latest saved provider bucket');
   assert.ok(toggleBlock.includes('favoriteWriteInFlight = false'), 'favorite writes must release the autosave gate');
   assert.ok(popupSrc.includes('if (favoriteWriteInFlight) {\n      autosaveQueued = true;'),

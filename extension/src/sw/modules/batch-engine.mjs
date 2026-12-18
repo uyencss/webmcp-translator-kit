@@ -3,6 +3,7 @@
 
 import { DEFAULT_MODEL as SETTINGS_DEFAULT_MODEL } from '../../settings.mjs';
 import { readCachedDiscoveredModels } from './models-discovery.mjs';
+import { resolveRequestedPrimaryReasoningEffort } from './queue.mjs';
 
 export function createBatchEngine({
   getProviderSemaphore,
@@ -116,14 +117,19 @@ export function createBatchEngine({
     } catch {}
 
     const discoveredModels = await readCachedDiscoveredModels(storedSettings.baseURL || '');
-    const chain = resolveFallbackChain(
-      (payload && typeof payload.model === 'string' && payload.model.trim())
-        ? { ...storedSettings, model: payload.model.trim(), fallbackConsumed: Boolean(payload?.fallbackConsumed) }
-        : { ...storedSettings, fallbackConsumed: Boolean(payload?.fallbackConsumed) },
-      storedFbKeys,
-      primaryKey,
-      discoveredModels
-    );
+    const chainSettings = (payload && typeof payload.model === 'string' && payload.model.trim())
+      ? { ...storedSettings, model: payload.model.trim(), fallbackConsumed: Boolean(payload?.fallbackConsumed) }
+      : { ...storedSettings, fallbackConsumed: Boolean(payload?.fallbackConsumed) };
+    if (!chainSettings.fallbackConsumed) {
+      chainSettings.reasoningEffort = resolveRequestedPrimaryReasoningEffort({
+        settings: storedSettings,
+        model: chainSettings.model,
+        origin,
+        fallbackConsumed: false,
+        discoveredModels
+      });
+    }
+    const chain = resolveFallbackChain(chainSettings, storedFbKeys, primaryKey, discoveredModels);
     const requestedModel = chain[0]?.model || DEFAULT_MODEL;
 
     let currentMisses = [...misses];

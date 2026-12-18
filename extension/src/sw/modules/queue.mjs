@@ -239,6 +239,29 @@ export function resolvePrimaryReasoningEffort(settings = {}, model, fallbackCons
   return normalizeReasoningEffortForModel(settings.reasoningEffort, primaryModel, modelInfo);
 }
 
+export function resolveRequestedPrimaryReasoningEffort({
+  settings = {},
+  model,
+  origin = null,
+  fallbackConsumed = false,
+  discoveredModels = []
+} = {}) {
+  const primaryModel = (typeof model === 'string' && model.trim()) ? model.trim() : (settings.model || DEFAULT_MODEL);
+  if (fallbackConsumed) {
+    return resolvePrimaryReasoningEffort(settings, primaryModel, true, discoveredModels);
+  }
+  const sites = Array.isArray(settings.autoTranslateSites) ? settings.autoTranslateSites : [];
+  const site = origin
+    ? sites.find((s) => s && (typeof s === 'string' ? s : s.origin) === origin)
+    : null;
+  if (site && typeof site === 'object' && typeof site.reasoningEffort === 'string' && site.reasoningEffort.trim()) {
+    const modelInfo = findModelMetadata(discoveredModels, primaryModel);
+    const siteEffort = normalizeReasoningEffortForModel(site.reasoningEffort, primaryModel, modelInfo);
+    if (siteEffort) return siteEffort;
+  }
+  return resolvePrimaryReasoningEffort(settings, primaryModel, false, discoveredModels);
+}
+
 export function resolvePrimaryBaseURL(settings = {}, model, fallbackConsumed) {
   const primaryModel = (typeof model === 'string' && model.trim())
     ? model.trim()

@@ -103,8 +103,10 @@ export function normalizePerSiteConfig(item) {
     const model = (typeof item.model === 'string' && item.model.trim())
       ? item.model.trim()
       : null;
+    const rawEffort = typeof item.reasoningEffort === 'string' ? item.reasoningEffort.trim().toLowerCase() : '';
+    const reasoningEffort = rawEffort && REASONING_EFFORT_VALUES.includes(rawEffort) ? rawEffort : null;
 
-    return {
+    const out = {
       origin: norm,
       mode,
       autoStart,
@@ -112,6 +114,8 @@ export function normalizePerSiteConfig(item) {
       targetLanguage,
       model
     };
+    if (reasoningEffort) out.reasoningEffort = reasoningEffort;
+    return out;
   }
 
   return null;
@@ -159,6 +163,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   fallbacks: Object.freeze([]),
   favoriteModels: Object.freeze([]),
   favoriteModelsByBaseURL: Object.freeze({}),
+  favoriteReasoningByBaseURL: Object.freeze({}),
   autoTranslateSites: Object.freeze([]),
   translationMode: 'scroll-follow',
   widgetVisible: true,
@@ -477,6 +482,36 @@ export function migrateSettings(raw, options = {}) {
     res.favoriteModelsByBaseURL = map;
   }
 
+  // Per-favorite-model preferred reasoning levels, scoped by Base URL and
+  // pruned to models that are actually favorited in that scope.
+  {
+    const rawMap = (res.favoriteReasoningByBaseURL && typeof res.favoriteReasoningByBaseURL === 'object' && !Array.isArray(res.favoriteReasoningByBaseURL))
+      ? res.favoriteReasoningByBaseURL
+      : {};
+    const favMap = (res.favoriteModelsByBaseURL && typeof res.favoriteModelsByBaseURL === 'object' && !Array.isArray(res.favoriteModelsByBaseURL))
+      ? res.favoriteModelsByBaseURL
+      : {};
+    const map = {};
+    for (const k of Object.keys(rawMap)) {
+      const nk = normalizeBaseURLKey(k);
+      if (!nk) continue;
+      const src = rawMap[k];
+      if (!src || typeof src !== 'object' || Array.isArray(src)) continue;
+      const allowed = new Set(Array.isArray(favMap[nk]) ? favMap[nk] : []);
+      if (allowed.size === 0) continue;
+      const cleaned = map[nk] || {};
+      for (const [rawModel, rawEffort] of Object.entries(src)) {
+        const modelId = typeof rawModel === 'string' ? rawModel.trim() : '';
+        if (!modelId || !allowed.has(modelId)) continue;
+        const eff = normalizeReasoningEffortForModel(rawEffort, modelId, findModelMetadata(discoveredModels, modelId));
+        if (eff) cleaned[modelId] = eff;
+      }
+      if (Object.keys(cleaned).length > 0) map[nk] = cleaned;
+      else delete map[nk];
+    }
+    res.favoriteReasoningByBaseURL = map;
+  }
+
   // v4: autoTranslateSites (unique normalized origins, max 200, per-site config object)
   if (Array.isArray(res.autoTranslateSites)) {
     const cleaned = [];
@@ -484,6 +519,16 @@ export function migrateSettings(raw, options = {}) {
     for (const item of res.autoTranslateSites) {
       const normalized = normalizePerSiteConfig(item);
       if (normalized && !seen.has(normalized.origin)) {
+        if (normalized.reasoningEffort) {
+          const effModel = normalized.model || res.model;
+          const eff = normalizeReasoningEffortForModel(
+            normalized.reasoningEffort,
+            effModel,
+            findModelMetadata(discoveredModels, effModel)
+          );
+          if (eff) normalized.reasoningEffort = eff;
+          else delete normalized.reasoningEffort;
+        }
         seen.add(normalized.origin);
         cleaned.push(normalized);
       }
@@ -760,6 +805,47 @@ export function validateSettings(settings) {
     }
   }
 
+  // Check favoriteReasoningByBaseURL
+  if (settings.favoriteReasoningByBaseURL !== undefined) {
+    const map = settings.favoriteReasoningByBaseURL;
+    if (!map || typeof map !== 'object' || Array.isArray(map)) {
+      errors.push('favoriteReasoningByBaseURL must be an object');
+    } else {
+      const seenScopes = new Set();
+      for (const k of Object.keys(map)) {
+        const scopeKey = normalizeBaseURLKey(k);
+        if (!scopeKey) {
+          errors.push(`favoriteReasoningByBaseURL key "${k}" must be a valid HTTP(S) Base URL`);
+          break;
+        }
+        if (seenScopes.has(scopeKey)) {
+          errors.push(`favoriteReasoningByBaseURL contains duplicate scope for normalized Base URL "${scopeKey}"`);
+          break;
+        }
+        seenScopes.add(scopeKey);
+        const entries = map[k];
+        if (!entries || typeof entries !== 'object' || Array.isArray(entries)) {
+          errors.push('favoriteReasoningByBaseURL values must be objects');
+          break;
+        }
+        let bad = false;
+        for (const [modelId, effort] of Object.entries(entries)) {
+          if (typeof modelId !== 'string' || !modelId.trim()) {
+            errors.push('favoriteReasoningByBaseURL model keys must be non-empty strings');
+            bad = true;
+            break;
+          }
+          if (typeof effort !== 'string' || !REASONING_EFFORT_VALUES.includes(effort)) {
+            errors.push(`favoriteReasoningByBaseURL["${k}"]["${modelId}"] must be a valid reasoning effort`);
+            bad = true;
+            break;
+          }
+        }
+        if (bad) break;
+      }
+    }
+  }
+
   // Check autoTranslateSites
   if (settings.autoTranslateSites !== undefined) {
     if (!Array.isArray(settings.autoTranslateSites)) {
@@ -820,6 +906,12 @@ export function validateSettings(settings) {
           if (site.model !== undefined && site.model !== null && (typeof site.model !== 'string' || !site.model.trim())) {
             errors.push(`autoTranslateSites[${i}].model must be a non-empty string or null`);
             break;
+          }
+          if (site.reasoningEffort !== undefined && site.reasoningEffort !== null) {
+            if (typeof site.reasoningEffort !== 'string' || (site.reasoningEffort !== '' && !REASONING_EFFORT_VALUES.includes(site.reasoningEffort))) {
+              errors.push(`autoTranslateSites[${i}].reasoningEffort must be '' or a valid reasoning effort`);
+              break;
+            }
           }
         } else {
           errors.push(`autoTranslateSites elements must be non-empty strings or objects`);
@@ -955,6 +1047,7 @@ export function buildExportConfig({ settings, fallbackKeyPresence = {}, hasStore
     rateLimits: s.rateLimits,
     providerConcurrency: s.providerConcurrency,
     favoriteModelsByBaseURL: s.favoriteModelsByBaseURL || {},
+    favoriteReasoningByBaseURL: s.favoriteReasoningByBaseURL || {},
     favoriteModels: s.favoriteModels || [],
     cacheEnabled: s.cacheEnabled
   };
@@ -964,7 +1057,7 @@ const IMPORTABLE_SETTING_KEYS = Object.freeze([
   'version', 'baseURL', 'model', 'reasoningEffort', 'fallbacks', 'autoTranslateSites',
   'translationMode', 'sourceLanguage', 'targetLanguage', 'uiLocale', 'theme',
   'uiFontScale', 'fabSize', 'fabMascot', 'widgetVisible', 'showFavoritesOnly', 'rateLimits', 'providerConcurrency',
-  'favoriteModelsByBaseURL', 'favoriteModels', 'cacheEnabled'
+  'favoriteModelsByBaseURL', 'favoriteReasoningByBaseURL', 'favoriteModels', 'cacheEnabled'
 ]);
 
 /**

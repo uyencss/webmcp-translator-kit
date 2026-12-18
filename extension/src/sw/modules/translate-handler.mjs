@@ -14,7 +14,7 @@ import {
 } from '../../cache.mjs';
 import { CURRENT_DATA_CONSENT_VERSION, DEFAULT_MODEL } from '../../settings.mjs';
 import { createTypedError } from './security.mjs';
-import { extractHost, resolvePrimaryReasoningEffort, resolvePrimaryBaseURL } from './queue.mjs';
+import { extractHost, resolveRequestedPrimaryReasoningEffort, resolvePrimaryBaseURL } from './queue.mjs';
 import { readCachedDiscoveredModels } from './models-discovery.mjs';
 
 export async function handleTranslateBatchAction({
@@ -137,12 +137,13 @@ export async function handleTranslateBatchAction({
   const primaryModel = payloadModel || storedSettings.model || DEFAULT_MODEL;
   const fallbackConsumed = Boolean(message.payload?.fallbackConsumed);
   const discoveredModels = await readCachedDiscoveredModels(storedSettings.baseURL || '');
-  const primaryReasoningEffort = resolvePrimaryReasoningEffort(
-    storedSettings,
-    primaryModel,
+  const primaryReasoningEffort = resolveRequestedPrimaryReasoningEffort({
+    settings: storedSettings,
+    model: primaryModel,
+    origin,
     fallbackConsumed,
     discoveredModels
-  );
+  });
   const cacheContext = {
     baseURL: resolvePrimaryBaseURL(storedSettings, primaryModel, fallbackConsumed) || storedSettings.baseURL || '',
     model: primaryModel,

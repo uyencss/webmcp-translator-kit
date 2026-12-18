@@ -1116,6 +1116,98 @@ test('settings v10: migrateSettings keeps fallback reasoningEffort only when val
   assert.deepEqual(migrateSettings(once), once);
 });
 
+test('settings: per-site autoTranslateSites reasoningEffort migrates, validates, and round-trips', () => {
+  const discoveredModels = [{ id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] }];
+  const migrated = migrateSettings({
+    baseURL: 'http://localhost:8080/v1',
+    model: 'opencode-go/glm-5.3-flash',
+    autoTranslateSites: [
+      { origin: 'https://a.example', reasoningEffort: 'MAX', model: 'opencode-go/glm-5.3-flash' },
+      { origin: 'https://b.example', reasoningEffort: 'bogus' }
+    ]
+  }, { discoveredModels });
+  assert.equal(migrated.autoTranslateSites[0].reasoningEffort, 'max');
+  assert.equal('reasoningEffort' in migrated.autoTranslateSites[1], false);
+
+  // Without metadata max is invalid for the static generic table and omitted.
+  const noMeta = migrateSettings({
+    baseURL: 'http://localhost:8080/v1',
+    model: 'gpt-4o',
+    autoTranslateSites: [{ origin: 'https://a.example', reasoningEffort: 'max' }]
+  });
+  assert.equal('reasoningEffort' in noMeta.autoTranslateSites[0], false);
+
+  const base = {
+    version: 10,
+    baseURL: 'http://localhost:8080/v1',
+    model: 'gpt-4o',
+    sourceLanguage: 'auto',
+    targetLanguage: 'vi',
+    autoTranslateSites: [{ origin: 'https://a.example', reasoningEffort: 'high' }]
+  };
+  assert.equal(validateSettings(base).valid, true);
+  assert.equal(validateSettings({ ...base, autoTranslateSites: [{ origin: 'https://a.example', reasoningEffort: '' }] }).valid, true);
+  for (const bad of ['bogus', 42, true]) {
+    const res = validateSettings({ ...base, autoTranslateSites: [{ origin: 'https://a.example', reasoningEffort: bad }] });
+    assert.equal(res.valid, false);
+    assert.ok(res.errors.some((e) => e.includes('autoTranslateSites[0].reasoningEffort')));
+  }
+
+  const exported = buildExportConfig({ settings: migrated, discoveredModels, exportedAt: '2026-12-18T00:00:00.000Z' });
+  const imported = parseImportConfig(JSON.stringify(exported), { discoveredModels });
+  assert.equal(imported.settings.autoTranslateSites[0].reasoningEffort, 'max');
+});
+
+test('settings: favoriteReasoningByBaseURL migrates, validates, and round-trips per scope', () => {
+  const scope = 'http://localhost:8080/v1';
+  const discoveredModels = [
+    { id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] },
+    { id: 'opencode-go/deepseek-v4.1-flash', reasoningEfforts: ['low', 'high', 'max'] }
+  ];
+  const migrated = migrateSettings({
+    baseURL: scope,
+    model: 'opencode-go/glm-5.3-flash',
+    favoriteModels: ['opencode-go/glm-5.3-flash', 'opencode-go/deepseek-v4.1-flash'],
+    favoriteReasoningByBaseURL: {
+      [scope]: {
+        'opencode-go/glm-5.3-flash': 'MAX',
+        'opencode-go/deepseek-v4.1-flash': 'bogus',
+        'not-favorited': 'high'
+      }
+    }
+  }, { discoveredModels });
+  assert.deepEqual(migrated.favoriteReasoningByBaseURL[scope], {
+    'opencode-go/glm-5.3-flash': 'max'
+  });
+
+  // Removing a favorite on re-migration prunes its stale preset.
+  const pruned = migrateSettings({
+    ...migrated,
+    favoriteModels: ['opencode-go/deepseek-v4.1-flash'],
+    favoriteModelsByBaseURL: { [scope]: ['opencode-go/deepseek-v4.1-flash'] }
+  }, { discoveredModels });
+  assert.deepEqual(pruned.favoriteReasoningByBaseURL, {});
+
+  const base = {
+    version: 10,
+    baseURL: scope,
+    model: 'gpt-4o',
+    sourceLanguage: 'auto',
+    targetLanguage: 'vi',
+    favoriteModelsByBaseURL: { [scope]: ['opencode-go/glm-5.3-flash'] },
+    favoriteReasoningByBaseURL: { [scope]: { 'opencode-go/glm-5.3-flash': 'high' } }
+  };
+  assert.equal(validateSettings(base).valid, true);
+  assert.equal(validateSettings({ ...base, favoriteReasoningByBaseURL: [] }).valid, false);
+  assert.equal(validateSettings({ ...base, favoriteReasoningByBaseURL: { [scope]: 'bad' } }).valid, false);
+  assert.equal(validateSettings({ ...base, favoriteReasoningByBaseURL: { [scope]: { 'opencode-go/glm-5.3-flash': 'ultra' } } }).valid, false);
+
+  const exported = buildExportConfig({ settings: migrated, discoveredModels, exportedAt: '2026-12-18T00:00:00.000Z' });
+  assert.deepEqual(exported.favoriteReasoningByBaseURL, migrated.favoriteReasoningByBaseURL);
+  const imported = parseImportConfig(JSON.stringify(exported), { discoveredModels });
+  assert.deepEqual(imported.settings.favoriteReasoningByBaseURL, migrated.favoriteReasoningByBaseURL);
+});
+
 test('settings v10: validateSettings accepts valid reasoningEffort values and rejects invalid ones', () => {
   const baseValid = {
     version: 10,

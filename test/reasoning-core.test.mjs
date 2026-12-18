@@ -11,7 +11,8 @@ import {
   resolveFallbackChain,
   fallbacksEqual,
   resolvePrimaryReasoningEffort,
-  resolvePrimaryBaseURL
+  resolvePrimaryBaseURL,
+  resolveRequestedPrimaryReasoningEffort
 } from '../extension/src/sw/modules/queue.mjs';
 import {
   resolveAttemptCache,
@@ -157,6 +158,44 @@ test('reasoning-core: resolvePrimaryBaseURL mirrors chain baseURL for consumed s
     'sk-primary'
   );
   assert.equal(chain[0].baseURL, resolvePrimaryBaseURL(settings, 'shared-model', true));
+});
+
+test('reasoning-core: per-site reasoningEffort override applies for matching origin and respects fallbackConsumed', () => {
+  const discoveredModels = [{ id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] }];
+  const settings = {
+    baseURL: 'https://api.example.com/v1',
+    model: 'opencode-go/glm-5.3-flash',
+    reasoningEffort: 'high',
+    fallbacks: [{ id: 'fb1', model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'low' }],
+    autoTranslateSites: [
+      { origin: 'https://site-a.example', mode: 'inherit', autoStart: true, reasoningEffort: 'max' },
+      { origin: 'https://site-b.example', mode: 'inherit', autoStart: true }
+    ]
+  };
+  assert.equal(resolveRequestedPrimaryReasoningEffort({
+    settings, model: settings.model, origin: 'https://site-a.example', discoveredModels
+  }), 'max');
+  assert.equal(resolveRequestedPrimaryReasoningEffort({
+    settings, model: settings.model, origin: 'https://site-b.example', discoveredModels
+  }), 'high');
+  assert.equal(resolveRequestedPrimaryReasoningEffort({
+    settings, model: settings.model, origin: 'https://unknown.example', discoveredModels
+  }), 'high');
+  // Fallback-consumed path uses the matched fallback effort, not the site override.
+  assert.equal(resolveRequestedPrimaryReasoningEffort({
+    settings: { ...settings, fallbackConsumed: true },
+    model: settings.model,
+    origin: 'https://site-a.example',
+    fallbackConsumed: true,
+    discoveredModels
+  }), 'low');
+  // Invalid site effort falls back to global effort.
+  assert.equal(resolveRequestedPrimaryReasoningEffort({
+    settings: { ...settings, autoTranslateSites: [{ origin: 'https://site-a.example', reasoningEffort: 'minimal' }] },
+    model: settings.model,
+    origin: 'https://site-a.example',
+    discoveredModels
+  }), 'high');
 });
 
 test('reasoning-core: fallbacksEqual treats undefined/empty effort as equal and detects differences', () => {

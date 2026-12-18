@@ -2,6 +2,7 @@
 // Encapsulates dynamic rendering of model fallback rows and controls
 
 import { renderReasoningSelect } from './reasoning-view.mjs';
+import { normalizeReasoningEffortForModel } from '../../reasoning.mjs';
 
 export function createFallbackRow({
   fb,
@@ -21,6 +22,7 @@ export function createFallbackRow({
   onModelChange,
   onReasoningChange,
   getModelInfo,
+  getFavoriteReasoning,
   onFavClick
 }) {
   const modelInfoFor = (modelId) => (typeof getModelInfo === 'function' ? getModelInfo(modelId) : null);
@@ -150,7 +152,10 @@ export function createFallbackRow({
     }
     fb.model = modelSelect.value;
     const remembered = (fb._reasoningByModel && fb._reasoningByModel[fb.model]) || '';
-    fb.reasoningEffort = renderReasoningSelect(reasoningSelect, fb.model, remembered || prevEffort, { currentUiLocale, t, modelInfo: modelInfoFor(fb.model) }) || '';
+    const modelInfo = modelInfoFor(fb.model);
+    const favRaw = typeof getFavoriteReasoning === 'function' ? getFavoriteReasoning(fb.model, fb.baseURL || '') : '';
+    const favEffort = favRaw ? normalizeReasoningEffortForModel(favRaw, fb.model, modelInfo) : '';
+    fb.reasoningEffort = renderReasoningSelect(reasoningSelect, fb.model, favEffort || remembered || prevEffort, { currentUiLocale, t, modelInfo }) || '';
     if (typeof updateFallbackStar === 'function') {
       updateFallbackStar(btnFallbackFav, fb, modelSelect);
     }
@@ -207,6 +212,7 @@ export function renderFallbackList({
   updateFallbackStar,
   populateSelect,
   getModelInfo,
+  getFavoriteReasoning,
   t,
   wireFavButton,
   callbacks = {}
@@ -242,6 +248,7 @@ export function renderFallbackList({
       onModelChange: callbacks.onModelChange,
       onReasoningChange: callbacks.onReasoningChange,
       getModelInfo,
+      getFavoriteReasoning,
       onFavClick: callbacks.onFavClick
     });
     container.appendChild(row);

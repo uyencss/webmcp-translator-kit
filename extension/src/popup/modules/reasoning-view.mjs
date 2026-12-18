@@ -21,12 +21,14 @@ function createOptionElement() {
  * is persisted or sent as reasoning_effort. Other models get a leading
  * "model default" ('') option plus their supported efforts.
  */
-export function renderReasoningSelect(selectEl, model, selectedEffort, { currentUiLocale = 'vi', t, modelInfo = null } = {}) {
+export function renderReasoningSelect(selectEl, model, selectedEffort, { currentUiLocale = 'vi', t, modelInfo = null, defaultLabel: customDefaultLabel } = {}) {
   if (!selectEl) return '';
   const { locked, efforts, defaultEffort } = getReasoningEffortOptions(model, modelInfo);
   selectEl.innerHTML = '';
 
-  const defaultLabel = t ? t(currentUiLocale, 'conn_reasoning_default') : 'Model default';
+  const defaultLabel = (typeof customDefaultLabel === 'string' && customDefaultLabel)
+    ? customDefaultLabel
+    : (t ? t(currentUiLocale, 'conn_reasoning_default') : 'Model default');
   const annotatedDefault = locked ? (efforts[0] || '') : (defaultEffort || '');
   const defaultOpt = createOptionElement();
   defaultOpt.value = '';
@@ -55,6 +57,21 @@ export function getReasoningSelectValue(selectEl, fallbackValue, model, modelInf
   const hasOptions = Boolean(selectEl && selectEl.options && selectEl.options.length > 0);
   const raw = hasOptions ? selectEl.value : fallbackValue;
   return normalizeReasoningEffortForModel(raw, model, modelInfo);
+}
+
+/**
+ * Applies a model's favorite reasoning preset to a reasoning select when the
+ * option exists for the current model. Returns the selected effort or ''.
+ */
+export function pickFavoriteReasoningOption(selectEl, model, rawPreference, discoveredModels = []) {
+  if (!selectEl || !rawPreference) return '';
+  const modelInfo = findModelMetadata(discoveredModels, model);
+  const pref = normalizeReasoningEffortForModel(rawPreference, model, modelInfo);
+  if (!pref) return '';
+  const options = Array.isArray(selectEl.options) ? selectEl.options : [];
+  if (!options.some((opt) => opt && opt.value === pref)) return '';
+  selectEl.value = pref;
+  return pref;
 }
 
 /**

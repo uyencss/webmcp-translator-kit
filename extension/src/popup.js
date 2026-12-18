@@ -41,7 +41,8 @@ import { broadcastWidgetPresentationState } from './popup/modules/widget-broadca
 import { clearErrorLogs, deduplicateLogEntries, fetchErrorLogEntries, isRetryableLogCode, renderEmptyLogState, renderLogEntryItem } from './popup/modules/log-view.mjs';
 import { getAppVersion, sendRuntimeMessage, setConfigToastMessage, resolveModalOpener, handleRovingTabKeydown, exposeWindowHelpers, removeFallbackEntry } from './popup/modules/log-modal-controller.mjs';
 import { hydrateSettingsInputs, wirePopupFormControls } from './popup/modules/settings-controller.mjs';
-import { resolvePrimaryReasoningPatch, syncReasoningSelectsInDom } from './popup/modules/reasoning-view.mjs';
+import { resolvePrimaryReasoningPatch, syncReasoningSelectsInDom, pickFavoriteReasoningOption } from './popup/modules/reasoning-view.mjs';
+import { sendFavoriteToggleRequest } from './popup/modules/favorite-actions.mjs';
 import { findModelMetadata } from './reasoning.mjs';
 import { SVG_ICONS } from './popup/modules/icons.mjs';
 
@@ -90,6 +91,7 @@ if (typeof document !== 'undefined') {
   // Favorites are scoped per provider Base URL (normalized scheme/host,
   // preserved path+port; never keyed by API key).
   let favoriteModelsByBaseURL = {};
+  let favoriteReasoningByBaseURL = {};
   let lastFavKey = null;
   let fallbacks = [];
   let autoTranslateSites = [];
@@ -153,6 +155,12 @@ if (typeof document !== 'undefined') {
 
   function primaryFavorites() {
     return getFavoritesForKey(lastFavKey);
+  }
+
+  function getFavoriteReasoningForModel(modelId, baseURLOverride) {
+    const key = baseURLOverride ? normalizeBaseURLKey(baseURLOverride) : currentFavKey();
+    const bucket = key ? favoriteReasoningByBaseURL[key] : null;
+    return bucket && typeof bucket[modelId] === 'string' ? bucket[modelId] : '';
   }
 
   // Base URL scope for a fallback row: its own Base URL, else the displayed primary.
@@ -280,39 +288,22 @@ if (typeof document !== 'undefined') {
     });
   }
 
-  function saveFavoriteToggle(scopeKey, model, favorite) {
+  function saveFavoriteToggle(scopeKey, model, favorite, reasoningEffort) {
     const operation = favoriteWriteQueue.then(async () => {
-      if (!settingsLoaded) throw new Error(getSettingsNotLoadedMsg());
-      if (typeof favorite !== 'boolean') throw new Error(t(currentUiLocale, 'err_favorite_invalid'));
-
       const saveFormAfter = await quiesceAutosave();
-
       favoriteWriteInFlight = true;
       try {
-        const settings = { favoriteToggle: { scopeKey, model, favorite } };
-        const response = await new Promise(resolve => {
-          try {
-            chrome.runtime.sendMessage({ action: 'SAVE_SETTINGS', settings }, value => {
-              const lastError = chrome.runtime.lastError;
-              resolve(lastError ? { error: { message: lastError.message } } : value);
-            });
-          } catch (err) {
-            resolve({ error: { message: String((err && err.message) || err) } });
-          }
+        const favoriteToggle = await sendFavoriteToggleRequest({
+          scopeKey, model, favorite, reasoningEffort, currentUiLocale, t, getSettingsNotLoadedMsg,
+          isSettingsLoaded: () => settingsLoaded
         });
-        if (!response || response.error) {
-          throw new Error(response?.error?.message || t(currentUiLocale, 'err_favorite_save_failed'));
-        }
-        const favoriteToggle = response.favoriteToggle;
-        if (favoriteToggle?.scopeKey !== scopeKey || !Array.isArray(favoriteToggle.favorites)) {
-          throw new Error(t(currentUiLocale, 'err_favorite_response_invalid'));
-        }
-        favoriteModelsByBaseURL = {
-          ...favoriteModelsByBaseURL,
-          [scopeKey]: [...favoriteToggle.favorites]
-        };
+        favoriteModelsByBaseURL = { ...favoriteModelsByBaseURL, [scopeKey]: [...favoriteToggle.favorites] };
         savedSettings.favoriteModelsByBaseURL = JSON.parse(JSON.stringify(favoriteModelsByBaseURL));
         savedSettings.favoriteModels = primaryFavorites();
+        if (favoriteToggle.reasoningEfforts && typeof favoriteToggle.reasoningEfforts === 'object' && !Array.isArray(favoriteToggle.reasoningEfforts)) {
+          favoriteReasoningByBaseURL = { ...favoriteReasoningByBaseURL, [scopeKey]: { ...favoriteToggle.reasoningEfforts } };
+          savedSettings.favoriteReasoningByBaseURL = JSON.parse(JSON.stringify(favoriteReasoningByBaseURL));
+        }
         return [...favoriteToggle.favorites];
       } finally {
         favoriteWriteInFlight = false;
@@ -751,6 +742,9 @@ if (typeof document !== 'undefined') {
       selectAddFavorite, btnAddFavorite, favoritesAddHint, configMessageFavorites,
       scopeKey, bucket, availableModels: getAvailableModelsToAdd(scopeKey),
       recommendedModels: RECOMMENDED_MODELS, currentUiLocale, SVG_ICONS, t, setConfigMsg, saveFavoriteToggle,
+      favoriteReasoningMap: favoriteReasoningByBaseURL[scopeKey] || {},
+      discoveredModels,
+      saveFavoriteReasoning: (modelId, effort) => saveFavoriteToggle(scopeKey, modelId, true, effort),
       onAfterChange: () => {
         // saveFavoriteToggle(scopeKey, modelId, false)
         renderFavoritesSection();
@@ -945,6 +939,7 @@ if (typeof document !== 'undefined') {
   if (selectModel) {
     selectModel.addEventListener('change', () => {
       renderAllModelDropdowns();
+      pickFavoriteReasoningOption(selectReasoningEffort, selectModel.value, favoriteReasoningByBaseURL[currentFavKey()] || {}, discoveredModels);
       evaluateActionReadiness();
       markDirty();
     });
@@ -987,6 +982,7 @@ if (typeof document !== 'undefined') {
       fallbackKeyPresence, favKeyForFallback, getFavoritesForKey, updateFallbackStar,
       populateSelect, t, wireFavButton: wireFallbackFavButton,
       getModelInfo: (modelId) => findModelMetadata(discoveredModels, modelId),
+      getFavoriteReasoning: getFavoriteReasoningForModel,
       callbacks: {
         onRemove: (fb, idx) => removeFallbackEntry(fb, idx, {
           isSettingsLoaded: () => settingsLoaded, setConfigMsg, configMessageConnect,
@@ -1009,6 +1005,7 @@ if (typeof document !== 'undefined') {
       renderFavoritesSection
     });
     syncReasoningSelectsInDom({ selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL, fallbacks, discoveredModels, doc: document, currentUiLocale, t });
+    if (typeof renderAutoSites === 'function') renderAutoSites();
   }
 
   // Model Loading via LIST_MODELS (Cache-First)
@@ -1091,6 +1088,9 @@ if (typeof document !== 'undefined') {
           if (resp.settings.translationMode) currentMode = resp.settings.translationMode;
           favoriteModelsByBaseURL = (resp.settings.favoriteModelsByBaseURL && typeof resp.settings.favoriteModelsByBaseURL === 'object' && !Array.isArray(resp.settings.favoriteModelsByBaseURL))
             ? JSON.parse(JSON.stringify(resp.settings.favoriteModelsByBaseURL))
+            : {};
+          favoriteReasoningByBaseURL = (resp.settings.favoriteReasoningByBaseURL && typeof resp.settings.favoriteReasoningByBaseURL === 'object' && !Array.isArray(resp.settings.favoriteReasoningByBaseURL))
+            ? JSON.parse(JSON.stringify(resp.settings.favoriteReasoningByBaseURL))
             : {};
           lastFavKey = normalizeBaseURLKey(resp.settings.baseURL || '');
           fallbacks = Array.isArray(resp.settings.fallbacks) ? JSON.parse(JSON.stringify(resp.settings.fallbacks)) : [];
@@ -1401,7 +1401,11 @@ if (typeof document !== 'undefined') {
   } = createAutoSitePanelController({
     elements, SVG_ICONS, SOURCE_LANGS, TARGET_LANGS, getLanguageLabel, populateSelect, primaryFavorites,
     renderAutoSitesList, updateAutoConsentWarningBannerModule, sendMsg, t,
-    getState: () => ({ activeTab, settingsLoaded, savedSettings, currentConsent, autoTranslateSites, currentUiLocale }),
+    getState: () => ({
+      activeTab, settingsLoaded, savedSettings, currentConsent, autoTranslateSites, currentUiLocale,
+      primaryModel: (selectModel && selectModel.value) || savedSettings.model || DEFAULT_MODEL,
+      discoveredModels, getFavoriteReasoning: getFavoriteReasoningForModel
+    }),
     setAutoTranslateSites: (list) => { autoTranslateSites = list; },
     loadConsent, markDirty, getSettingsNotLoadedMsg, quiesceAutosave
   });

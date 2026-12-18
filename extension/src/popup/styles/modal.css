@@ -776,6 +776,7 @@
 [data-theme="light"] .auto-site-row-sub {
   border-top-color: var(--border-hairline);
 }
+[data-theme="light"] .auto-site-row-model { border-top-color: var(--border-hairline); }
 
 [data-theme="light"] .modal-body .primary-connect-card,
 [data-theme="light"] .modal-body .fallbacks-card {
