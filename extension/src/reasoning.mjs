@@ -204,6 +204,24 @@ export function normalizeReasoningEffortForModel(value, model, modelInfo = null)
   return efforts.includes(effort) ? effort : '';
 }
 
+export function hasReasoningMetadata(modelInfo) {
+  return Boolean(modelInfo && (Array.isArray(modelInfo.reasoningEfforts) || modelInfo.reasoningSupported === false));
+}
+
+/**
+ * Normalizes a persisted effort for hydration/saving. Without real /models
+ * metadata, enum-valid values are preserved instead of being pruned by the
+ * static fallback table; suffix-locked models always drop overrides.
+ */
+export function normalizePersistedReasoningEffortForModel(value, model, modelInfo = null) {
+  const effort = normalizeReasoningEffort(value);
+  if (!effort) return '';
+  const { locked } = getReasoningEffortOptions(model, null);
+  if (locked) return '';
+  if (hasReasoningMetadata(modelInfo)) return normalizeReasoningEffortForModel(effort, model, modelInfo);
+  return effort;
+}
+
 /**
  * Returns the field to merge into an OpenAI-compatible chat completions body.
  *

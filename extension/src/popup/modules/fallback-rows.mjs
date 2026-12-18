@@ -2,7 +2,7 @@
 // Encapsulates dynamic rendering of model fallback rows and controls
 
 import { renderReasoningSelect } from './reasoning-view.mjs';
-import { normalizeReasoningEffortForModel } from '../../reasoning.mjs';
+import { normalizePersistedReasoningEffortForModel } from '../../reasoning.mjs';
 
 export function createFallbackRow({
   fb,
@@ -154,7 +154,7 @@ export function createFallbackRow({
     const remembered = (fb._reasoningByModel && fb._reasoningByModel[fb.model]) || '';
     const modelInfo = modelInfoFor(fb.model);
     const favRaw = typeof getFavoriteReasoning === 'function' ? getFavoriteReasoning(fb.model, fb.baseURL || '') : '';
-    const favEffort = favRaw ? normalizeReasoningEffortForModel(favRaw, fb.model, modelInfo) : '';
+    const favEffort = favRaw ? normalizePersistedReasoningEffortForModel(favRaw, fb.model, modelInfo) : '';
     fb.reasoningEffort = renderReasoningSelect(reasoningSelect, fb.model, favEffort || remembered || prevEffort, { currentUiLocale, t, modelInfo }) || '';
     if (typeof updateFallbackStar === 'function') {
       updateFallbackStar(btnFallbackFav, fb, modelSelect);

@@ -939,7 +939,8 @@ if (typeof document !== 'undefined') {
   if (selectModel) {
     selectModel.addEventListener('change', () => {
       renderAllModelDropdowns();
-      pickFavoriteReasoningOption(selectReasoningEffort, selectModel.value, getFavoriteReasoningForModel(selectModel.value), discoveredModels);
+      const pickedFavoriteEffort = pickFavoriteReasoningOption(selectReasoningEffort, selectModel.value, getFavoriteReasoningForModel(selectModel.value), discoveredModels);
+      if (pickedFavoriteEffort && typeof renderAutoSites === 'function') renderAutoSites();
       evaluateActionReadiness();
       markDirty();
     });
@@ -1404,7 +1405,7 @@ if (typeof document !== 'undefined') {
     getState: () => ({
       activeTab, settingsLoaded, savedSettings, currentConsent, autoTranslateSites, currentUiLocale,
       primaryModel: (selectModel && selectModel.value) || savedSettings.model || DEFAULT_MODEL,
-      primaryReasoningEffort: (selectReasoningEffort && selectReasoningEffort.value) || savedSettings.reasoningEffort || '',
+      primaryReasoningEffort: selectReasoningEffort ? selectReasoningEffort.value : (savedSettings.reasoningEffort || ''),
       discoveredModels, getFavoriteReasoning: getFavoriteReasoningForModel
     }),
     setAutoTranslateSites: (list) => { autoTranslateSites = list; },

@@ -4,6 +4,7 @@
 import {
   findModelMetadata,
   getReasoningEffortOptions,
+  normalizePersistedReasoningEffortForModel,
   normalizeReasoningEffortForModel
 } from '../../reasoning.mjs';
 
@@ -37,6 +38,7 @@ export function renderReasoningSelect(selectEl, model, selectedEffort, { current
   defaultOpt.textContent = annotatedDefault ? `${defaultLabel} (${annotatedDefault})` : defaultLabel;
   selectEl.appendChild(defaultOpt);
 
+  const selected = locked ? '' : normalizePersistedReasoningEffortForModel(selectedEffort, model, modelInfo);
   if (!locked) {
     for (const eff of efforts) {
       const opt = createOptionElement();
@@ -44,9 +46,17 @@ export function renderReasoningSelect(selectEl, model, selectedEffort, { current
       opt.textContent = eff;
       selectEl.appendChild(opt);
     }
+    // Preserve a saved enum-valid effort that isn't in the static fallback
+    // table yet (metadata not loaded) so render/autosave cannot erase it.
+    if (selected && !efforts.includes(selected)) {
+      const opt = createOptionElement();
+      opt.value = selected;
+      opt.textContent = selected;
+      selectEl.appendChild(opt);
+    }
   }
 
-  selectEl.value = locked ? '' : normalizeReasoningEffortForModel(selectedEffort, model, modelInfo);
+  selectEl.value = selected;
   selectEl.disabled = locked;
   return selectEl.value;
 }
@@ -58,7 +68,7 @@ export function renderReasoningSelect(selectEl, model, selectedEffort, { current
 export function getReasoningSelectValue(selectEl, fallbackValue, model, modelInfo = null) {
   const hasOptions = Boolean(selectEl && selectEl.options && selectEl.options.length > 0);
   const raw = hasOptions ? selectEl.value : fallbackValue;
-  return normalizeReasoningEffortForModel(raw, model, modelInfo);
+  return normalizePersistedReasoningEffortForModel(raw, model, modelInfo);
 }
 
 /**
@@ -68,10 +78,15 @@ export function getReasoningSelectValue(selectEl, fallbackValue, model, modelInf
 export function pickFavoriteReasoningOption(selectEl, model, rawPreference, discoveredModels = []) {
   if (!selectEl || !rawPreference) return '';
   const modelInfo = findModelMetadata(discoveredModels, model);
-  const pref = normalizeReasoningEffortForModel(rawPreference, model, modelInfo);
+  const pref = normalizePersistedReasoningEffortForModel(rawPreference, model, modelInfo);
   if (!pref) return '';
   const options = selectEl.options ? Array.from(selectEl.options) : [];
-  if (!options.some((opt) => opt && opt.value === pref)) return '';
+  if (!options.some((opt) => opt && opt.value === pref)) {
+    const opt = createOptionElement();
+    opt.value = pref;
+    opt.textContent = pref;
+    selectEl.appendChild(opt);
+  }
   selectEl.value = pref;
   return pref;
 }
@@ -82,7 +97,7 @@ export function pickFavoriteReasoningOption(selectEl, model, rawPreference, disc
  */
 export function resolvePrimaryReasoningPatch({ selectReasoningEffort, effectiveModel, savedSettings = {}, discoveredModels = [] }) {
   const modelInfo = findModelMetadata(discoveredModels, effectiveModel);
-  const effort = normalizeReasoningEffortForModel(
+  const effort = normalizePersistedReasoningEffortForModel(
     selectReasoningEffort ? selectReasoningEffort.value : (savedSettings.reasoningEffort || ''),
     effectiveModel,
     modelInfo

@@ -152,14 +152,26 @@ test('reasoning-ui: locked suffix model renders a display-only option with its e
   }
 });
 
-test('reasoning-ui: invalid stored effort resets to default for non-locked models', () => {
+test('reasoning-ui: invalid stored effort resets to default; enum-valid effort survives without metadata', () => {
   const doc = makeFakeDocument();
   installFakeDocument(doc);
   try {
     const selectEl = doc.createElement('select');
-    assert.equal(renderReasoningSelect(selectEl, 'opencode-go/deepseek-v4.1-flash', 'minimal', { currentUiLocale: 'en', t }), '');
-    assert.equal(renderReasoningSelect(selectEl, 'do/glm-5.3-flash', 'max', { currentUiLocale: 'en', t }), '');
+    assert.equal(renderReasoningSelect(selectEl, 'opencode-go/deepseek-v4.1-flash', 'ultra', { currentUiLocale: 'en', t }), '');
+    // Without /models metadata an enum-valid effort is preserved (and selectable)
+    // so hydration/autosave cannot erase metadata-only presets.
+    assert.equal(renderReasoningSelect(selectEl, 'opencode-go/deepseek-v4.1-flash', 'minimal', { currentUiLocale: 'en', t }), 'minimal');
+    assert.equal(renderReasoningSelect(selectEl, 'opencode-go/deepseek-v4.1-flash', 'minimal', {
+      currentUiLocale: 'en', t, modelInfo: { id: 'opencode-go/deepseek-v4.1-flash', reasoningEfforts: ['low', 'high', 'max'] }
+    }), '');
+    assert.equal(renderReasoningSelect(selectEl, 'do/glm-5.3-flash', 'max', { currentUiLocale: 'en', t }), 'max');
+    assert.ok(optionValues(selectEl).includes('max'));
     assert.equal(renderReasoningSelect(selectEl, 'do/glm-5.3-flash', 'HIGH', { currentUiLocale: 'en', t }), 'high');
+    // With real metadata that rejects max, it resets to default.
+    assert.equal(renderReasoningSelect(selectEl, 'do/glm-5.3-flash', 'max', {
+      currentUiLocale: 'en', t, modelInfo: { id: 'do/glm-5.3-flash', reasoningEfforts: ['low', 'high'] }
+    }), '');
+    assert.deepEqual(optionValues(selectEl), ['', 'low', 'high']);
   } finally {
     restoreDocument();
   }
@@ -201,7 +213,9 @@ test('reasoning-ui: getReasoningSelectValue prefers select value and normalizes 
 
     const emptySelect = doc.createElement('select');
     assert.equal(getReasoningSelectValue(emptySelect, 'high', 'opencode-go/deepseek-v4.1-flash'), 'high');
-    assert.equal(getReasoningSelectValue(emptySelect, 'minimal', 'opencode-go/deepseek-v4.1-flash'), '');
+    const deepseekMeta = { id: 'opencode-go/deepseek-v4.1-flash', reasoningEfforts: ['low', 'high', 'max'] };
+    assert.equal(getReasoningSelectValue(emptySelect, 'minimal', 'opencode-go/deepseek-v4.1-flash', deepseekMeta), '');
+    assert.equal(getReasoningSelectValue(emptySelect, 'minimal', 'opencode-go/deepseek-v4.1-flash'), 'minimal');
     assert.equal(getReasoningSelectValue(null, 'low', 'gemini-4-hydrogen-low'), '');
     assert.equal(getReasoningSelectValue(null, 'high', 'gemini-4-hydrogen-low'), '');
   } finally {
@@ -296,9 +310,10 @@ test('reasoning-ui: collectCleanFallbacks includes reasoningEffort only when non
     isSecureOrLoopbackBaseURL: isSecure,
     currentUiLocale: 'en',
     t: stubT,
-    DEFAULT_MODEL: 'ag/gemini-3.1-pro-low'
+    DEFAULT_MODEL: 'ag/gemini-3.1-pro-low',
+    discoveredModels: [{ id: 'opencode-go/deepseek-v4.1-flash', reasoningEfforts: ['low', 'high', 'max'] }]
   });
-  assert.ok(!('reasoningEffort' in invalidEffort.fallbacks[0]), 'unsupported effort must be omitted');
+  assert.ok(!('reasoningEffort' in invalidEffort.fallbacks[0]), 'unsupported effort must be omitted when metadata exists');
 });
 
 test('reasoning-ui: collectCleanFallbacks reads the row reasoning select when present', () => {
@@ -345,8 +360,8 @@ test('reasoning-ui: syncReasoningSelectsInDom restores saved effort after browsi
     const selectReasoningEffort = doc.createElement('select');
     const selectModel = { value: 'opencode-go/muse-ember-1.1' };
     const savedSettings = { model: 'opencode-go/muse-ember-1.1', reasoningEffort: 'xhigh' };
-    const sync = () => syncReasoningSelectsInDom({
-      selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL: 'ag/gemini-3.1-pro-low', doc, currentUiLocale: 'en', t
+    const sync = (discoveredModels = []) => syncReasoningSelectsInDom({
+      selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL: 'ag/gemini-3.1-pro-low', doc, currentUiLocale: 'en', t, discoveredModels
     });
 
     assert.equal(sync(), undefined);
@@ -358,12 +373,12 @@ test('reasoning-ui: syncReasoningSelectsInDom restores saved effort after browsi
     sync();
     assert.equal(selectReasoningEffort.value, 'high');
 
-    // Switch to a model that doesn't support the value: resets to default.
+    // Switch to a model whose metadata rejects the value: resets to default.
     selectModel.value = 'opencode-go/deepseek-v4.1-flash';
     selectReasoningEffort.value = 'max';
     sync();
     selectModel.value = 'do/glm-5.3-flash';
-    sync();
+    sync([{ id: 'do/glm-5.3-flash', reasoningEfforts: ['low', 'medium', 'high'] }]);
     assert.equal(selectReasoningEffort.value, '');
 
     // Switching back to the saved model restores its persisted effort.
@@ -425,20 +440,46 @@ test('reasoning-ui: syncReasoningSelectsInDom restores dynamically discovered ef
     const savedSettings = { model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'max' };
     const discoveredModels = [{ id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high', 'max'] }];
 
-    // Static fallback first (no metadata): max is unsupported -> resets to ''.
+    // No metadata yet: saved enum-valid max must be preserved, not reset.
     syncReasoningSelectsInDom({
       selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL: 'ag/gemini-3.1-pro-low', doc,
       currentUiLocale: 'en', t, discoveredModels: []
     });
-    assert.equal(selectReasoningEffort.value, '');
+    assert.equal(selectReasoningEffort.value, 'max');
+    assert.ok(optionValues(selectReasoningEffort).includes('max'));
 
-    // Dynamic metadata arrives later: saved max is restored and offered.
+    // Dynamic metadata arrives later: options match the API list and max stays.
     syncReasoningSelectsInDom({
       selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL: 'ag/gemini-3.1-pro-low', doc,
       currentUiLocale: 'en', t, discoveredModels
     });
     assert.deepEqual(optionValues(selectReasoningEffort), ['', 'low', 'high', 'max']);
     assert.equal(selectReasoningEffort.value, 'max');
+
+    // Metadata that rejects max resets it to model default.
+    syncReasoningSelectsInDom({
+      selectReasoningEffort, selectModel, savedSettings, DEFAULT_MODEL: 'ag/gemini-3.1-pro-low', doc,
+      currentUiLocale: 'en', t, discoveredModels: [{ id: 'opencode-go/glm-5.3-flash', reasoningEfforts: ['low', 'high'] }]
+    });
+    assert.equal(selectReasoningEffort.value, '');
+  } finally {
+    restoreDocument();
+  }
+});
+
+test('reasoning-ui: hydration without metadata keeps saved primary effort unchanged in patch', () => {
+  const doc = makeFakeDocument();
+  installFakeDocument(doc);
+  try {
+    const selectEl = doc.createElement('select');
+    assert.equal(renderReasoningSelect(selectEl, 'opencode-go/glm-5.3-flash', 'max', { currentUiLocale: 'en', t }), 'max');
+    const patch = resolvePrimaryReasoningPatch({
+      selectReasoningEffort: selectEl,
+      effectiveModel: 'opencode-go/glm-5.3-flash',
+      savedSettings: { model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'max' },
+      discoveredModels: []
+    });
+    assert.deepEqual(patch, { effort: 'max', changed: false });
   } finally {
     restoreDocument();
   }
@@ -455,12 +496,21 @@ test('reasoning-ui: pickFavoriteReasoningOption applies valid favorite presets o
     assert.equal(selectEl.value, 'max');
     assert.equal(pickFavoriteReasoningOption(selectEl, 'opencode-go/glm-5.3-flash', 'minimal', discovered), '');
     assert.equal(selectEl.value, 'max');
-    assert.equal(pickFavoriteReasoningOption(selectEl, 'opencode-go/glm-5.3-flash', 'max', []), '');
+    assert.equal(pickFavoriteReasoningOption(selectEl, 'opencode-go/glm-5.3-flash', 'max', []), 'max');
     assert.equal(selectEl.value, 'max');
     // Real browsers expose HTMLSelectElement.options as an array-like collection.
     const arrayLikeSelect = { value: '', options: { 0: { value: 'max' }, length: 1 } };
     assert.equal(pickFavoriteReasoningOption(arrayLikeSelect, 'opencode-go/glm-5.3-flash', 'max', discovered), 'max');
     assert.equal(arrayLikeSelect.value, 'max');
+
+    // Without metadata, a favorite preset outside the static table is appended
+    // and selected rather than silently dropped.
+    const noMetaSelect = doc.createElement('select');
+    renderReasoningSelect(noMetaSelect, 'opencode-go/glm-5.3-flash', '', { currentUiLocale: 'en', t });
+    assert.ok(!optionValues(noMetaSelect).includes('max'));
+    assert.equal(pickFavoriteReasoningOption(noMetaSelect, 'opencode-go/glm-5.3-flash', 'max', []), 'max');
+    assert.equal(noMetaSelect.value, 'max');
+    assert.ok(optionValues(noMetaSelect).includes('max'));
   } finally {
     restoreDocument();
   }
@@ -728,6 +778,7 @@ test('reasoning-ui: popup.js syncs reasoning selects and persists reasoningEffor
   assert.ok(popupSrc.includes('getFavoriteReasoningForModel(selectModel.value)'));
   assert.ok(popupSrc.includes('favoriteReasoningByBaseURL'));
   assert.ok(popupSrc.includes('renderAutoSites()'));
+  assert.ok(popupSrc.includes('pickedFavoriteEffort'));
   // Sync runs as part of renderAllModelDropdowns so model/locale changes refresh options.
   const renderAllIdx = popupSrc.indexOf('function renderAllModelDropdowns()');
   const syncIdx = popupSrc.indexOf('syncReasoningSelectsInDom', renderAllIdx);

@@ -3,7 +3,7 @@
 
 import { normalizeOrigin, isLoopbackHost, isTailscaleHost, isSecureOrLoopbackBaseURL } from './consent.mjs';
 import { SUPPORTED_UI_LOCALES } from './i18n.mjs';
-import { REASONING_EFFORT_VALUES, findModelMetadata, getReasoningEffortOptions, normalizeReasoningEffort, normalizeReasoningEffortForModel } from './reasoning.mjs';
+import { REASONING_EFFORT_VALUES, findModelMetadata, normalizePersistedReasoningEffortForModel } from './reasoning.mjs';
 
 export { isLoopbackHost, isTailscaleHost, isSecureOrLoopbackBaseURL };
 
@@ -11,14 +11,7 @@ export { isLoopbackHost, isTailscaleHost, isSecureOrLoopbackBaseURL };
 // actually returned reasoning metadata (or the model id is suffix-locked).
 // Otherwise keep enum-valid values so a cold model cache/import cannot erase them.
 function normalizePersistedReasoningEffort(value, model, discoveredModels) {
-  const effort = normalizeReasoningEffort(value);
-  if (!effort) return '';
-  const { locked } = getReasoningEffortOptions(model, null);
-  if (locked) return '';
-  const modelInfo = findModelMetadata(discoveredModels, model);
-  const hasMetadata = Boolean(modelInfo && (Array.isArray(modelInfo.reasoningEfforts) || modelInfo.reasoningSupported === false));
-  if (hasMetadata) return normalizeReasoningEffortForModel(effort, model, modelInfo);
-  return effort;
+  return normalizePersistedReasoningEffortForModel(value, model, findModelMetadata(discoveredModels, model));
 }
 
 export const SETTINGS_VERSION = 10;
@@ -290,6 +283,7 @@ export function migrateSettings(raw, options = {}) {
   if (typeof res.model !== 'string' || !res.model.trim()) {
     res.model = DEFAULT_SETTINGS.model;
   }
+  const primaryScopeKey = normalizeBaseURLKey(res.baseURL);
 
   // v10: reasoningEffort (per-model; '' = model/provider default, do not send the field)
   res.reasoningEffort = normalizePersistedReasoningEffort(
@@ -393,11 +387,13 @@ export function migrateSettings(raw, options = {}) {
           fbObj.baseURL = item.baseURL.trim();
         }
         // v10: per-fallback reasoning effort; omitted when empty so legacy
-        // {id, model} shapes migrate identically.
+        // {id, model} shapes migrate identically. Only the primary Base URL
+        // cache is available, so don't prune own-URL fallbacks against it.
+        const fbUsesPrimaryScope = !fbObj.baseURL || (primaryScopeKey && normalizeBaseURLKey(fbObj.baseURL) === primaryScopeKey);
         const fbEffort = normalizePersistedReasoningEffort(
           item.reasoningEffort,
           model,
-          discoveredModels
+          fbUsesPrimaryScope ? discoveredModels : []
         );
         if (fbEffort) {
           fbObj.reasoningEffort = fbEffort;
@@ -514,10 +510,11 @@ export function migrateSettings(raw, options = {}) {
       const allowed = new Set(Array.isArray(favMap[nk]) ? favMap[nk] : []);
       if (allowed.size === 0) continue;
       const cleaned = map[nk] || {};
+      const scopeModels = nk === primaryScopeKey ? discoveredModels : [];
       for (const [rawModel, rawEffort] of Object.entries(src)) {
         const modelId = typeof rawModel === 'string' ? rawModel.trim() : '';
         if (!modelId || !allowed.has(modelId)) continue;
-        const eff = normalizePersistedReasoningEffort(rawEffort, modelId, discoveredModels);
+        const eff = normalizePersistedReasoningEffort(rawEffort, modelId, scopeModels);
         if (eff) cleaned[modelId] = eff;
       }
       if (Object.keys(cleaned).length > 0) map[nk] = cleaned;

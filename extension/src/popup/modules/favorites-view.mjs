@@ -157,6 +157,8 @@ export function renderFavoritesView({
           lastSavedEffort = nextEffort;
           if (nextEffort) favoriteReasoningMap[modelId] = nextEffort;
           else delete favoriteReasoningMap[modelId];
+          // Re-render so the row reflects the canonical post-migration preset.
+          if (typeof onAfterChange === 'function') onAfterChange();
         } catch (err) {
           reasoningSelect.value = lastSavedEffort;
           if (setConfigMsg) {

@@ -1163,6 +1163,27 @@ test('settings: per-site autoTranslateSites reasoningEffort migrates, validates,
   assert.equal(imported.settings.autoTranslateSites[0].reasoningEffort, 'max');
 });
 
+test('settings: migration only prunes reasoning against primary-scope metadata', () => {
+  const A = 'http://localhost:8080/v1';
+  const B = 'https://b.example/v1';
+  const discoveredA = [{ id: 'gpt-4o', reasoningEfforts: ['low', 'high'] }];
+  const migrated = migrateSettings({
+    baseURL: A,
+    model: 'gpt-4o',
+    reasoningEffort: 'max',
+    fallbacks: [
+      { id: 'fb1', model: 'gpt-4o', reasoningEffort: 'max' },
+      { id: 'fb2', model: 'gpt-4o', baseURL: B, reasoningEffort: 'max' }
+    ],
+    favoriteModelsByBaseURL: { [A]: ['gpt-4o'], [B]: ['gpt-4o'] },
+    favoriteReasoningByBaseURL: { [A]: { 'gpt-4o': 'max' }, [B]: { 'gpt-4o': 'max' } }
+  }, { discoveredModels: discoveredA });
+  assert.equal(migrated.reasoningEffort, '');
+  assert.equal('reasoningEffort' in migrated.fallbacks[0], false);
+  assert.equal(migrated.fallbacks[1].reasoningEffort, 'max');
+  assert.deepEqual(migrated.favoriteReasoningByBaseURL, { [B]: { 'gpt-4o': 'max' } });
+});
+
 test('settings: favoriteReasoningByBaseURL migrates, validates, and round-trips per scope', () => {
   const scope = 'http://localhost:8080/v1';
   const discoveredModels = [

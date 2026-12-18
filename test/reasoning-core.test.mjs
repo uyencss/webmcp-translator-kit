@@ -189,13 +189,32 @@ test('reasoning-core: per-site reasoningEffort override applies for matching ori
     fallbackConsumed: true,
     discoveredModels
   }), 'low');
-  // Invalid site effort falls back to global effort.
+  // Invalid site effort falls back to global effort when the site inherits the primary model.
   assert.equal(resolveRequestedPrimaryReasoningEffort({
     settings: { ...settings, autoTranslateSites: [{ origin: 'https://site-a.example', reasoningEffort: 'minimal' }] },
     model: settings.model,
     origin: 'https://site-a.example',
     discoveredModels
   }), 'high');
+  // Site with an explicit model override must not inherit the global effort;
+  // without a valid site effort it uses the model default ('').
+  const overrideSettings = {
+    ...settings,
+    autoTranslateSites: [
+      { origin: 'https://site-c.example', model: 'opencode-go/glm-5.3-flash' },
+      { origin: 'https://site-d.example', model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'max' },
+      { origin: 'https://site-e.example', model: 'opencode-go/glm-5.3-flash', reasoningEffort: 'minimal' }
+    ]
+  };
+  assert.equal(resolveRequestedPrimaryReasoningEffort({
+    settings: overrideSettings, model: settings.model, origin: 'https://site-c.example', discoveredModels
+  }), '');
+  assert.equal(resolveRequestedPrimaryReasoningEffort({
+    settings: overrideSettings, model: settings.model, origin: 'https://site-d.example', discoveredModels
+  }), 'max');
+  assert.equal(resolveRequestedPrimaryReasoningEffort({
+    settings: overrideSettings, model: settings.model, origin: 'https://site-e.example', discoveredModels
+  }), '');
 });
 
 test('reasoning-core: fallbacksEqual treats undefined/empty effort as equal and detects differences', () => {

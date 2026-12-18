@@ -2,7 +2,7 @@
 // Encapsulates per-site automation rules rendering and site card creation
 
 import { renderReasoningSelect } from './reasoning-view.mjs';
-import { findModelMetadata, normalizeReasoningEffortForModel } from '../../reasoning.mjs';
+import { findModelMetadata, normalizePersistedReasoningEffortForModel, normalizeReasoningEffortForModel } from '../../reasoning.mjs';
 
 export function createAutoSiteCard({
   site,
@@ -220,7 +220,7 @@ export function createAutoSiteCard({
     } else {
       const modelInfo = findModelMetadata(discoveredModels, site.model);
       const favRaw = typeof getFavoriteReasoning === 'function' ? getFavoriteReasoning(site.model, '') : '';
-      const favEffort = favRaw ? normalizeReasoningEffortForModel(favRaw, site.model, modelInfo) : '';
+      const favEffort = favRaw ? normalizePersistedReasoningEffortForModel(favRaw, site.model, modelInfo) : '';
       const prevValid = prevEffort ? normalizeReasoningEffortForModel(prevEffort, site.model, modelInfo) : '';
       site.reasoningEffort = renderSiteReasoning(favEffort || prevValid || '') || null;
     }

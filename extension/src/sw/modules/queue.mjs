@@ -254,10 +254,15 @@ export function resolveRequestedPrimaryReasoningEffort({
   const site = origin
     ? sites.find((s) => s && (typeof s === 'string' ? s : s.origin) === origin)
     : null;
-  if (site && typeof site === 'object' && typeof site.reasoningEffort === 'string' && site.reasoningEffort.trim()) {
+  if (site && typeof site === 'object') {
     const modelInfo = findModelMetadata(discoveredModels, primaryModel);
-    const siteEffort = normalizeReasoningEffortForModel(site.reasoningEffort, primaryModel, modelInfo);
-    if (siteEffort) return siteEffort;
+    if (typeof site.reasoningEffort === 'string' && site.reasoningEffort.trim()) {
+      const siteEffort = normalizeReasoningEffortForModel(site.reasoningEffort, primaryModel, modelInfo);
+      if (siteEffort) return siteEffort;
+    }
+    // A site with its own model override uses that model's default when no
+    // valid site effort is set; it must not inherit the global effort.
+    if (typeof site.model === 'string' && site.model.trim()) return '';
   }
   return resolvePrimaryReasoningEffort(settings, primaryModel, false, discoveredModels);
 }
